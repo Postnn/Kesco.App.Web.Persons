@@ -76,17 +76,14 @@
                                     {
                                         <text>Поиск не выполнен. Подробности ошибки приведены выше.</text>
                                     }
-                                    else if (_search.HasMore)
-                                    {
-                                        <text>Показано: @_search.Rows.Count. Есть ещё совпадения — уточните условия поиска.</text>
-                                    }
                                     else
                                     {
-                                        <text>Найдено: @_search.Rows.Count</text>
+                                        <text>Найдено: @_search.TotalCount</text>
                                     }
                                 </div>
                                 <ClayGrid TEntity="PersonSearchRow" Items="_search.Rows" Options="_gridOptions"
-                                          Loading="_search.Loading" TotalCount="_search.Rows.Count" RowActions="ResultActions">
+                                          Loading="_search.Loading" TotalCount="_search.TotalCount" PageNumber="_search.PageNumber"
+                                          OnQueryChanged="ChangePageAsync" RowActions="ResultActions">
                                     <ColumnDefs>
                                         <ClayColumnDef ColumnId="1" SqlName="Nickname" SortName="Nickname, ID" DisplayName="Псевдоним" />
                                         <ClayColumnDef ColumnId="2" SqlName="INN" DisplayName="ИНН" />
@@ -127,8 +124,8 @@
     private readonly ClayGridOptions _gridOptions = new()
     {
         Id = "persons-search-grid", Class = "clay-search-embedded", ShowToolbar = false,
-        ShowPagination = false, ShowAddButton = false, AllowSorting = false,
-        AllowColumnReorder = false, AutoHeight = true, EnableValueFilter = false
+        ShowPagination = true, ShowAddButton = false, AllowSorting = true,
+        AllowColumnReorder = false, FillAvailableHeight = true, EnableValueFilter = false
     };
 
     [Inject(Key = "DS_user")] private DbManager UsersDb { get; set; } = null!;
@@ -188,8 +185,8 @@
         }
     }
 
-    private Task<PersonSearchDataResult> ReadPageAsync(PersonSearchQuery query, int pageSize, CancellationToken token) =>
-        PersonSearchData.SearchAsync(Db, query, pageSize, token);
+    private Task<PersonSearchDataResult> ReadPageAsync(PersonSearchQuery query, PersonSearchPageRequest request, CancellationToken token) =>
+        PersonSearchData.SearchAsync(Db, query, request, token);
 
     private bool WhereFlag(int flag) => (_search.Query.WhereSearch & flag) != 0;
 
@@ -212,6 +209,15 @@
     {
         if (!_ready || _returning) return;
         await _search.EnterAsync(ReadPageAsync, _preferences.PageSize, _lifetime.Token);
+        UpdateEmptyText();
+        if (!_disposed) await InvokeAsync(StateHasChanged);
+    }
+
+    private async Task ChangePageAsync(ClayDataQuery query)
+    {
+        if (!_ready || _returning) return;
+        _gridOptions.PageSize = query.PageSize;
+        await _search.ChangePageAsync(ReadPageAsync, query, _lifetime.Token);
         UpdateEmptyText();
         if (!_disposed) await InvokeAsync(StateHasChanged);
     }

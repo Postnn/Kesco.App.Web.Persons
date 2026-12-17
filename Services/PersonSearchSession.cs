@@ -1,9 +1,10 @@
 using Clayzor.Lib.Entities.Persons;
+using Clayzor.Lib.Web.Controls.Components.Grid;
 using Microsoft.Data.SqlClient;
 
 namespace Kesco.App.Web.Persons.Services;
 
-/// <summary>Координирует условия, поколения и отображаемый результат поиска лиц.</summary>
+/// <summary>Координирует условия, страницы, сортировку и поколения поиска лиц.</summary>
 public sealed class PersonSearchSession : IDisposable
 {
     private CancellationTokenSource? _pending;
@@ -13,8 +14,23 @@ public sealed class PersonSearchSession : IDisposable
     /// <summary>Текущие условия, включая неизменяемые внешние ограничения.</summary>
     public PersonSearchQuery Query { get; private set; } = new();
 
-    /// <summary>Результат последнего актуального запроса.</summary>
+    /// <summary>Строки текущей страницы.</summary>
     public IReadOnlyList<PersonSearchRow> Rows { get; private set; } = [];
+
+    /// <summary>Общее число строк результата.</summary>
+    public int TotalCount { get; private set; }
+
+    /// <summary>Текущий номер страницы.</summary>
+    public int PageNumber { get; private set; } = 1;
+
+    /// <summary>Текущий размер страницы.</summary>
+    public int PageSize { get; private set; } = 40;
+
+    /// <summary>Текущая колонка сортировки.</summary>
+    public PersonSearchSortField SortField { get; private set; }
+
+    /// <summary>Сортировка по убыванию.</summary>
+    public bool SortDescending { get; private set; }
 
     /// <summary>Поиск был явно запущен либо задан непустым текстом при входе.</summary>
     public bool HasQuery { get; private set; }
@@ -24,9 +40,6 @@ public sealed class PersonSearchSession : IDisposable
 
     /// <summary>Последний актуальный запрос завершился SQL-ошибкой.</summary>
     public bool Failed { get; private set; }
-
-    /// <summary>Процедура вернула больше строк, чем помещается на странице.</summary>
-    public bool HasMore { get; private set; }
 
     /// <summary>Задаёт исходные условия без обращения к БД.</summary>
     public void Initialize(PersonSearchQuery query) => Query = query;
@@ -41,52 +54,36 @@ public sealed class PersonSearchSession : IDisposable
     }
 
     /// <summary>Выполняет начальный поиск только по execute или непустому тексту.</summary>
-    public Task InitializeAsync(Func<PersonSearchQuery, int, CancellationToken, Task<PersonSearchDataResult>> read,
+    public Task InitializeAsync(Func<PersonSearchQuery, PersonSearchPageRequest, CancellationToken, Task<PersonSearchDataResult>> read,
         int pageSize, bool execute, CancellationToken cancellationToken = default) =>
         execute || !string.IsNullOrWhiteSpace(Query.Search)
-            ? SearchAsync(read, pageSize, cancellationToken)
+            ? EnterAsync(read, pageSize, cancellationToken)
             : Task.CompletedTask;
 
-    /// <summary>Запускает одну явную команду поиска, включая поиск с пустым текстом.</summary>
-    public Task EnterAsync(Func<PersonSearchQuery, int, CancellationToken, Task<PersonSearchDataResult>> read,
-        int pageSize, CancellationToken cancellationToken = default) => SearchAsync(read, pageSize, cancellationToken);
+    /// <summary>Запускает поиск с первой страницы, включая пустой текст.</summary>
+    public Task SearchAsync(Func<PersonSearchQuery, PersonSearchPageRequest, CancellationToken, Task<PersonSearchDataResult>> read,
+        int pageSize, CancellationToken cancellationToken = default) => EnterAsync(read, pageSize, cancellationToken);
 
-    /// <summary>Отменяет прежнее чтение и принимает результат только последнего поколения.</summary>
-    public async Task SearchAsync(Func<PersonSearchQuery, int, CancellationToken, Task<PersonSearchDataResult>> read,
+    /// <summary>Запускает поиск с первой страницы, включая пустой текст.</summary>
+    public Task EnterAsync(Func<PersonSearchQuery, PersonSearchPageRequest, CancellationToken, Task<PersonSearchDataResult>> read,
         int pageSize, CancellationToken cancellationToken = default)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        CancelPending();
-        var version = _version;
-        var pending = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        _pending = pending;
-        var query = Query;
-        HasQuery = true;
-        Loading = true;
-        Failed = false;
-        HasMore = false;
-        Rows = [];
-        try
-        {
-            var result = await read(query, pageSize, pending.Token);
-            if (_disposed || version != _version || pending.IsCancellationRequested) return;
-            Rows = result.Rows;
-            HasMore = result.HasMore;
-        }
-        catch (OperationCanceledException) when (pending.IsCancellationRequested) { }
-        catch (SqlException) when (!_disposed && version == _version)
-        {
-            Failed = true;
-        }
-        finally
-        {
-            if (version == _version)
-            {
-                Loading = false;
-                _pending = null;
-            }
-            pending.Dispose();
-        }
+        PageSize = pageSize;
+        PageNumber = 1;
+        return SearchAsync(read, cancellationToken);
+    }
+
+    /// <summary>Применяет страницу, размер и сортировку из ClayGrid.</summary>
+    public Task ChangePageAsync(Func<PersonSearchQuery, PersonSearchPageRequest, CancellationToken, Task<PersonSearchDataResult>> read,
+        ClayDataQuery query, CancellationToken cancellationToken = default)
+    {
+        if (!HasQuery) return Task.CompletedTask;
+        PageNumber = query.PageNumber;
+        PageSize = query.PageSize;
+        var sort = query.SortColumns.FirstOrDefault();
+        SortField = sort?.Column == "INN" ? PersonSearchSortField.Inn : PersonSearchSortField.Nickname;
+        SortDescending = sort?.Desc == true;
+        return SearchAsync(read, cancellationToken);
     }
 
     /// <summary>Изменяет условия фильтра и отменяет поиск прежнего поколения.</summary>
@@ -103,6 +100,44 @@ public sealed class PersonSearchSession : IDisposable
         ObjectDisposedException.ThrowIf(_disposed, this);
         CancelPending();
         Query = Query.ResetEditable();
+    }
+
+    private async Task SearchAsync(Func<PersonSearchQuery, PersonSearchPageRequest, CancellationToken, Task<PersonSearchDataResult>> read,
+        CancellationToken cancellationToken)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        CancelPending();
+        var version = _version;
+        var pending = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        _pending = pending;
+        var query = Query;
+        var request = new PersonSearchPageRequest(PageNumber, PageSize, SortField, SortDescending);
+        HasQuery = true;
+        Loading = true;
+        Failed = false;
+        Rows = [];
+        TotalCount = 0;
+        try
+        {
+            var result = await read(query, request, pending.Token);
+            if (_disposed || version != _version || pending.IsCancellationRequested) return;
+            Rows = result.Rows;
+            TotalCount = result.TotalCount;
+        }
+        catch (OperationCanceledException) when (pending.IsCancellationRequested) { }
+        catch (SqlException) when (!_disposed && version == _version)
+        {
+            Failed = true;
+        }
+        finally
+        {
+            if (version == _version)
+            {
+                Loading = false;
+                _pending = null;
+            }
+            pending.Dispose();
+        }
     }
 
     private void CancelPending()
