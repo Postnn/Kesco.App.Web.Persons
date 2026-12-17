@@ -1,0 +1,98 @@
+using System.Globalization;
+using Clayzor.Lib.Entities.Persons;
+using Microsoft.AspNetCore.WebUtilities;
+
+namespace Kesco.App.Web.Persons.Services;
+
+/// <summary>Входные условия поиска и признак явного execute.</summary>
+public sealed record PersonSearchRequest(PersonSearchQuery Query, bool Execute)
+{
+    /// <summary>Параметры, явно заданные в URL и имеющие приоритет над настройками.</summary>
+    public IReadOnlySet<string> Supplied { get; init; } = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Применяет сохранённые значения только к отсутствующим параметрам URL.</summary>
+    public PersonSearchRequest WithDefaults(PersonSearchQuery defaults) => this with
+    {
+        Query = Query with
+        {
+            WhereSearch = Supplied.Contains("PersonWhereSearch") ? Query.WhereSearch : defaults.WhereSearch,
+            HowSearch = Supplied.Contains("PersonHowSearch") ? Query.HowSearch : defaults.HowSearch,
+            PersonType = Supplied.Contains("PersonType") ? Query.PersonType : defaults.PersonType,
+            PersonCheck = Supplied.Contains("PersonCheck") ? Query.PersonCheck : defaults.PersonCheck,
+            BusinessProject = Supplied.Contains("PersonBProject") ? Query.BusinessProject : defaults.BusinessProject,
+            SubBusinessProject = Supplied.Contains("PersonSubBProject") ? Query.SubBusinessProject : defaults.SubBusinessProject,
+            AllBusinessProject = Supplied.Contains("PersonAllBProject") ? Query.AllBusinessProject : defaults.AllBusinessProject,
+            LegalForm = Supplied.Contains("PersonOPForma") ? Query.LegalForm : defaults.LegalForm,
+            Area = Supplied.Contains("PersonArea") ? Query.Area : defaults.Area,
+            CustomsUnion = Supplied.Contains("PersonTUnion") ? Query.CustomsUnion : defaults.CustomsUnion,
+            Link = Supplied.Contains("PersonLink") ? Query.Link : defaults.Link,
+            LinkType = Supplied.Contains("PersonLinkType") ? Query.LinkType : defaults.LinkType,
+            ValidAt = Supplied.Contains("PersonValidAt") || Supplied.Contains("PersonValidAtTicks") ? Query.ValidAt : defaults.ValidAt,
+            ForSend = Supplied.Contains("PersonForSend") ? Query.ForSend : defaults.ForSend,
+            AdvancedSearch = Supplied.Contains("PersonAdvSearch") ? Query.AdvancedSearch : defaults.AdvancedSearch,
+            Employee = Supplied.Contains("PersonEmployee") ? Query.Employee : defaults.Employee,
+            Themes = Supplied.Contains("PersonThemes") ? Query.Themes : defaults.Themes,
+            ResponsibleEmployees = Supplied.Contains("PersonUsers") ? Query.ResponsibleEmployees : defaults.ResponsibleEmployees,
+            SubThemes = Supplied.Contains("PersonSubThemes") ? Query.SubThemes : defaults.SubThemes
+        }
+    };
+
+    /// <summary>Разбирает поддерживаемые параметры legacy и фиксирует навязанные ограничения.</summary>
+    public static PersonSearchRequest Parse(Uri address)
+    {
+        var values = QueryHelpers.ParseQuery(address.Query);
+        string? Text(string key) => values.TryGetValue(key, out var value) ? value.ToString() : null;
+        int? Int(string key)
+        {
+            var text = Text(key);
+            if (string.IsNullOrEmpty(text)) return null;
+            if (int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var value)) return value;
+            throw new FormatException($"Неверный параметр {key}.");
+        }
+        int RequiredInt(string key, int fallback) => Int(key) ?? fallback;
+        IReadOnlyList<int>? Ids(string key)
+        {
+            if (!values.ContainsKey(key)) return null;
+            var text = Text(key);
+            if (string.IsNullOrWhiteSpace(text)) return [];
+            return text.Split(',').Select(item => int.TryParse(item, NumberStyles.None, CultureInfo.InvariantCulture, out var id) && id > 0
+                ? id : throw new FormatException($"Неверный параметр {key}.")).ToArray();
+        }
+        var validAt = Text("PersonValidAtTicks") is { Length: > 0 } ticks
+            ? long.TryParse(ticks, NumberStyles.None, CultureInfo.InvariantCulture, out var value)
+                ? new DateTime(1970, 1, 1).AddTicks(value)
+                : throw new FormatException("Неверная календарная дата.")
+            : PersonSearchQuery.ParseDate(Text("PersonValidAt"));
+        var query = new PersonSearchQuery
+        {
+            Search = Text("Search"),
+            WhereSearch = RequiredInt("PersonWhereSearch", 1),
+            HowSearch = RequiredInt("PersonHowSearch", 1),
+            PersonType = Int("PersonType"),
+            PersonCheck = Int("PersonCheck"),
+            BusinessProject = Int("PersonBProject"),
+            SubBusinessProject = Int("PersonSubBProject") == 1,
+            AllBusinessProject = Int("PersonAllBProject"),
+            LegalForm = Int("PersonOPForma"),
+            Area = Int("PersonArea"),
+            CustomsUnion = Int("PersonTUnion"),
+            Link = Int("PersonLink"),
+            LinkType = Int("PersonLinkType"),
+            ValidAt = validAt,
+            ForSend = Int("PersonForSend"),
+            AdvancedSearch = Int("PersonAdvSearch"),
+            Employee = Int("PersonEmployee"),
+            Themes = Ids("PersonThemes"),
+            ResponsibleEmployees = Ids("PersonUsers"),
+            SubThemes = Int("PersonSubThemes") == 1,
+            WhereSearchLocked = values.ContainsKey("PersonWhereSearch"),
+            ProjectLocked = values.ContainsKey("PersonBProject") || values.ContainsKey("PersonSubBProject") ||
+                values.ContainsKey("PersonAllBProject")
+        };
+        _ = query.ToParameters();
+        return new(query, Int("execute") > 0)
+        {
+            Supplied = values.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase)
+        };
+    }
+}

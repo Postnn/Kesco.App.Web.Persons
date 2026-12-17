@@ -1,0 +1,307 @@
+@page "/"
+@page "/Search"
+@page "/Search.aspx"
+@using System.Globalization
+@using Clayzor.Lib.DALC
+@using Clayzor.Lib.Entities.Inventory
+@using Clayzor.Lib.Entities.Persons
+@using Clayzor.Lib.Web.Controls.Services
+@using Clayzor.Lib.Web.Controls.Components.Tree
+@using Microsoft.AspNetCore.WebUtilities
+@using Microsoft.Data.SqlClient
+@using Kesco.App.Web.Persons.Services
+@implements IDisposable
+@inject AuthenticationStateProvider Auth
+@inject NavigationManager Navigation
+@inject IConfiguration Config
+@inject IJSRuntime JS
+@inject ISnackbar Snackbar
+@inject ClayFormWindowService Windows
+@inject DbManager Db
+
+<ClaySearchPage Title="Поиск по справочнику лиц">
+    <Commands>
+        <div class="clay-search-controls">
+            @if (_entry?.Return != PersonReturnMode.Browse)
+            {
+                <ClayButton Icon="@Icons.Material.Filled.Cancel" Text="Отмена" OnClick="CancelAsync"
+                            Disabled="@(!_ready || _returning)" />
+            }
+            <div class="clay-search-selection-actions">
+                <ClayToolbarButton Options="CreateJuridicalOptions" />
+                <ClayToolbarButton Options="CreateNaturalOptions" />
+            </div>
+            <ClayFilterSection Options="WhereSection">
+                <ChildContent>
+                    <ClayCheckbox State="WhereFlag(1)" StateChanged="@(value => SetWhereFlag(1, value))"
+                                  Disabled="@(!_ready || _search.Query.WhereSearchLocked)" Label="названия лиц" />
+                    <ClayCheckbox State="WhereFlag(2)" StateChanged="@(value => SetWhereFlag(2, value))"
+                                  Disabled="@(!_ready || _search.Query.WhereSearchLocked)" Label="реквизиты лиц" />
+                    <ClayCheckbox State="WhereFlag(4)" StateChanged="@(value => SetWhereFlag(4, value))"
+                                  Disabled="@(!_ready || _search.Query.WhereSearchLocked)" Label="контакты лиц" />
+                </ChildContent>
+            </ClayFilterSection>
+            <ClayFilterSection Options="HowSection">
+                <ChildContent>
+                    <ClayRadioGroup TValue="int" Items="HowSearchItems" Value="_search.Query.HowSearch"
+                                    ValueChanged="SetHowSearch" Options="HowSearchOptions" />
+                </ChildContent>
+            </ClayFilterSection>
+            <ClayEditorFocusScope Label="Текст поиска" Ready="_ready" AdvanceOnEnter="false" PreserveLayout="true">
+            <ClayFilterSection Options="SearchSection">
+                <ChildContent>
+                    <div class="clay-search-entry">
+                        <ClayButton Icon="@Icons.Material.Filled.Search" Text="поиск" OnClick="SearchAsync"
+                                    Disabled="@(!_ready || _search.Loading || _returning)" />
+                        <div class="clay-search-input" @onkeydown="SearchKeyAsync">
+                            <ClayText Value="@_search.Query.Search" ValueChanged="_search.EditSearch" Options="SearchOptions" />
+                        </div>
+                    </div>
+                </ChildContent>
+            </ClayFilterSection>
+            </ClayEditorFocusScope>
+        </div>
+    </Commands>
+    <ChildContent>
+        @if (_initialLoading)
+        {
+            <MudProgressLinear Indeterminate="true" />
+        }
+        else if (_message != null)
+        {
+            <MudAlert Severity="Severity.Warning">@_message</MudAlert>
+        }
+        else
+        {
+            <ClayTreePanel TreeLabel="Дополнительные параметры">
+                <Tree>
+                    <PersonSearchFilters Search="_search" CurrentUser="CurrentUser!" OnReset="Reset" />
+                </Tree>
+                <Details>
+                    <div class="clay-search-results">
+                        @if (_search.HasQuery)
+                        {
+                            <section class="clay-search-matches" aria-label="Результаты поиска">
+                                <div class="clay-search-summary">
+                                    @if (_search.Failed)
+                                    {
+                                        <text>Поиск не выполнен. Подробности ошибки приведены выше.</text>
+                                    }
+                                    else if (_search.HasMore)
+                                    {
+                                        <text>Показано: @_search.Rows.Count. Есть ещё совпадения — уточните условия поиска.</text>
+                                    }
+                                    else
+                                    {
+                                        <text>Найдено: @_search.Rows.Count</text>
+                                    }
+                                </div>
+                                <ClayGrid TEntity="PersonSearchRow" Items="_search.Rows" Options="_gridOptions"
+                                          Loading="_search.Loading" TotalCount="_search.Rows.Count" RowActions="ResultActions">
+                                    <ColumnDefs>
+                                        <ClayColumnDef ColumnId="1" SqlName="Nickname" SortName="Nickname, ID" DisplayName="Псевдоним" />
+                                        <ClayColumnDef ColumnId="2" SqlName="INN" DisplayName="ИНН" />
+                                    </ColumnDefs>
+                                    <Columns>
+                                        <ClayColumn TEntity="PersonSearchRow" ColumnId="1">
+                                            <CellTemplate>
+                                                <a href="@PersonUrl(context.Item.Id)" target="_blank" rel="noopener"
+                                                   @onclick:preventDefault @onclick:stopPropagation
+                                                   @onclick="@(() => OpenPersonAsync(context.Item.Id))">@context.Item.Name</a>
+                                            </CellTemplate>
+                                        </ClayColumn>
+                                        <ClayColumn TEntity="PersonSearchRow" ColumnId="2" TextSelector="@(row => row.Inn)" />
+                                    </Columns>
+                                </ClayGrid>
+                            </section>
+                        }
+                    </div>
+                </Details>
+            </ClayTreePanel>
+        }
+    </ChildContent>
+</ClaySearchPage>
+
+@code {
+    private static readonly ClayTextOptions SearchOptions = new()
+    {
+        Label = "Поиск",
+        Placeholder = "Поиск по псевдониму, реквизитам и контактам"
+    };
+    private static readonly ClayFilterSectionOptions WhereSection = new() { Label = "Область поиска", ShowHeader = false };
+    private static readonly ClayFilterSectionOptions HowSection = new() { Label = "Способ поиска", ShowHeader = false, Class = "clay-search-scope" };
+    private static readonly ClayFilterSectionOptions SearchSection = new() { Label = "Текст поиска", ShowHeader = false, Class = "clay-search-entry clay-search-entry--wide" };
+    private static readonly ClayRadioGroupOptions HowSearchOptions = new() { Class = "clay-search-scope" };
+    private static readonly ClayToolbarButtonOptions CreateJuridicalOptions = new() { Text = "Создание юридического лица", Icon = Icons.Material.Filled.Home, Disabled = true };
+    private static readonly ClayToolbarButtonOptions CreateNaturalOptions = new() { Text = "Создание физического лица", Icon = Icons.Material.Filled.Person, Disabled = true };
+    private static readonly ClayRadioOption<int>[] HowSearchItems = [new(1, "содержат"), new(2, "начинаются с")];
+    private readonly PersonSearchSession _search = new();
+    private readonly CancellationTokenSource _lifetime = new();
+    private readonly ClayGridOptions _gridOptions = new()
+    {
+        Id = "persons-search-grid", Class = "clay-search-embedded", ShowToolbar = false,
+        ShowPagination = false, ShowAddButton = false, AllowSorting = false,
+        AllowColumnReorder = false, AutoHeight = true, EnableValueFilter = false
+    };
+
+    [Inject(Key = "DS_user")] private DbManager UsersDb { get; set; } = null!;
+    private Employee? CurrentUser { get; set; }
+    private PersonDialogEntry? _entry;
+    private PersonEditorPreferences _preferences = PersonEditorPreferences.Default;
+    private string? _requestId;
+    private bool _initialLoading = true;
+    private bool _ready;
+    private bool _returning;
+    private bool _disposed;
+    private string? _message;
+
+    private RenderFragment<PersonSearchRow>? ResultActions => _entry?.Return == PersonReturnMode.Browse
+        ? null
+        : row => @<ClayButton Icon="@Icons.Material.Filled.ArrowBack" Text="Выбрать"
+                             Disabled="_returning" OnClick="@(() => ReturnAsync(row))" />;
+
+    /// <inheritdoc />
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+        try
+        {
+            var address = new Uri(Navigation.Uri);
+            _entry = PersonDialogEntry.Parse(address, Config);
+            var request = PersonSearchRequest.Parse(address);
+            _requestId = QueryHelpers.ParseQuery(address.Query).GetValueOrDefault("requestId").ToString();
+            var login = (await Auth.GetAuthenticationStateAsync()).User.Identity?.Name;
+            CurrentUser = await Employee.GetCurrentWithRolesAsync(UsersDb, login, _lifetime.Token);
+            if (CurrentUser is not { Id: > 0 })
+            {
+                _message = "Не удалось подтвердить текущего сотрудника.";
+                return;
+            }
+            _preferences = await PersonSettingsData.LoadAsync(UsersDb, _entry.Clid, _lifetime.Token);
+            _search.Initialize(request.WithDefaults(_preferences.Search).Query);
+            _ready = true;
+            await _search.InitializeAsync(ReadPageAsync, _preferences.PageSize, request.Execute, _lifetime.Token);
+        }
+        catch (OperationCanceledException) when (_disposed) { }
+        catch (SqlException)
+        {
+            if (!_disposed) _message = "Не удалось загрузить форму. Подробности ошибки приведены выше.";
+        }
+        catch (FormatException error)
+        {
+            _message = error.Message;
+        }
+        finally
+        {
+            _initialLoading = false;
+            UpdateEmptyText();
+            if (!_disposed) await InvokeAsync(StateHasChanged);
+        }
+    }
+
+    private Task<PersonSearchDataResult> ReadPageAsync(PersonSearchQuery query, int pageSize, CancellationToken token) =>
+        PersonSearchData.SearchAsync(Db, query, pageSize, token);
+
+    private bool WhereFlag(int flag) => (_search.Query.WhereSearch & flag) != 0;
+
+    private void SetWhereFlag(int flag, bool? selected)
+    {
+        if (_search.Query.WhereSearchLocked) return;
+        _search.UpdateQuery(query => query with
+        {
+            WhereSearch = selected == true ? query.WhereSearch | flag : query.WhereSearch & ~flag
+        });
+    }
+
+    private void SetHowSearch(int value) => _search.UpdateQuery(query => query with { HowSearch = value });
+
+    private Task SearchKeyAsync(KeyboardEventArgs args) =>
+        _ready && args is { Key: "Enter", Repeat: false, AltKey: false, CtrlKey: false, MetaKey: false, ShiftKey: false }
+            ? SearchAsync() : Task.CompletedTask;
+
+    private async Task SearchAsync()
+    {
+        if (!_ready || _returning) return;
+        await _search.EnterAsync(ReadPageAsync, _preferences.PageSize, _lifetime.Token);
+        UpdateEmptyText();
+        if (!_disposed) await InvokeAsync(StateHasChanged);
+    }
+
+    private void Reset()
+    {
+        _search.ResetEditable();
+        UpdateEmptyText();
+    }
+
+    private void UpdateEmptyText() => _gridOptions.EmptyText = _search.Failed
+        ? "Поиск не выполнен. Подробности ошибки приведены выше."
+        : "По данному критерию лица не найдены. Измените условия поиска.";
+
+    private string PersonUrl(int id)
+    {
+        var url = Config["URI_person_form"] is { Length: > 0 } configured
+            ? configured
+            : Navigation.ToAbsoluteUri("Dossier.aspx").AbsoluteUri;
+        return QueryHelpers.AddQueryString(url, "id", id.ToString(CultureInfo.InvariantCulture));
+    }
+
+    private async Task OpenPersonAsync(int id)
+    {
+        if (_entry?.Return != PersonReturnMode.Browse || _returning) return;
+        if (!await Windows.OpenAsync(PersonUrl(id), FormattableString.Invariant($"persons-dossier-{id}"), _lifetime.Token))
+            Snackbar.Add("Не удалось открыть досье лица", Severity.Error);
+    }
+
+    private async Task ReturnAsync(PersonSearchRow row)
+    {
+        if (_entry?.Return == PersonReturnMode.Browse || _returning || _disposed) return;
+        _returning = true;
+        try
+        {
+            var choice = new PersonChoice(row.Id, row.Name);
+            var sent = _entry!.Return switch
+            {
+                PersonReturnMode.Clay => await JS.InvokeAsync<bool>("claySelectAdvancedSearch.returnValue",
+                    _lifetime.Token, _requestId, row.Id),
+                PersonReturnMode.Mvc => await ClayDialogResult.ReturnAsync(JS, Navigation, Config,
+                    new[] { new { value = row.Id.ToString(CultureInfo.InvariantCulture), label = choice.Label } }, false),
+                _ => await ClayDialogResult.ReturnAsync(JS, Navigation, Config,
+                    PersonDialogResult.LegacyText(choice), false)
+            };
+            if (!sent)
+            {
+                _returning = false;
+                Snackbar.Add("Не удалось вернуть значение в форму-источник", Severity.Error);
+            }
+        }
+        catch (OperationCanceledException) when (_disposed) { }
+        catch (JSException)
+        {
+            _returning = false;
+            Snackbar.Add("Исходное окно недоступно", Severity.Error);
+        }
+        catch (JSDisconnectedException)
+        {
+            _returning = false;
+        }
+    }
+
+    private async Task CancelAsync()
+    {
+        if (_entry?.Return == PersonReturnMode.Browse || _returning) return;
+        if (_entry!.Return == PersonReturnMode.Clay)
+            await JS.InvokeVoidAsync("claySelectAdvancedSearch.close", _lifetime.Token);
+        else
+            await ClayDialogResult.ReturnAsync(JS, Navigation, Config, 0, false);
+    }
+
+    /// <inheritdoc />
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        _search.Dispose();
+        _lifetime.Cancel();
+        _lifetime.Dispose();
+    }
+}

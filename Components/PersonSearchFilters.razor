@@ -1,0 +1,336 @@
+@using Clayzor.Lib.DALC
+@using Clayzor.Lib.Entities.Inventory
+@using Clayzor.Lib.Entities.Persons
+@using Clayzor.Lib.Web.Controls.Components.Select
+@using Clayzor.Lib.Web.DBSelect.Employees
+@using Clayzor.Lib.Web.DBSelect.Persons
+@using Kesco.App.Web.Persons.Services
+@using Microsoft.Data.SqlClient
+@implements IDisposable
+
+@if (_loading)
+{
+    <MudProgressLinear Indeterminate="true" />
+}
+else
+{
+    <ClayFilterSection Options="TypeSection">
+        <Header><ClayCheckbox State="TypeEnabled" StateChanged="SetTypeEnabled" Label="Показывать только"
+                              Title="Использовать ограничения по типам лиц при поиске." /></Header>
+        <ChildContent>
+        @if (TypeEnabled)
+        {
+            <ClayCheckbox State="HasFlag(Query.PersonType, 1)" StateChanged="@(value => SetTypeFlag(1, value))" Label="организации" />
+            <ClayCheckbox State="HasFlag(Query.PersonType, 2)" StateChanged="@(value => SetTypeFlag(2, value))" Label="физические лица" />
+            <ClayCheckbox State="HasFlag(Query.PersonType, 4)" StateChanged="@(value => SetTypeFlag(4, value))" Label="банки" />
+        }
+    </ChildContent>
+    </ClayFilterSection>
+
+    <ClayFilterSection Options="CheckSection">
+        <Header><ClayCheckbox State="CheckEnabled" StateChanged="SetCheckEnabled" Label="Достоверность лица"
+                              Title="Использовать ограничения по проверке лиц бухгалтерией при поиске" /></Header>
+        <ChildContent>
+        @if (CheckEnabled)
+        {
+            <ClayCheckbox State="HasFlag(Query.PersonCheck, 1)" StateChanged="@(value => SetCheckFlag(1, value))" Label="проверенные" />
+            <ClayCheckbox State="HasFlag(Query.PersonCheck, 2)" StateChanged="@(value => SetCheckFlag(2, value))" Label="не проверенные" />
+        }
+    </ChildContent>
+    </ClayFilterSection>
+
+    @if (CanSelectProject || Query.ProjectLocked)
+    {
+        <ClayFilterSection Options="ProjectSection">
+            <Header><ClayCheckbox State="ProjectEnabled" StateChanged="SetProjectEnabled" Label="Бизнес-проект"
+                                  Disabled="Query.ProjectLocked" Title="Использовать ограничение по бизнес-проекту" /></Header>
+            <ChildContent>
+            @if (ProjectEnabled)
+            {
+                <ClayCheckbox State="Query.AllBusinessProject == 1" StateChanged="SetAllProjects"
+                              Disabled="Query.ProjectLocked" Label="работающие по любому бизнес-проекту" />
+                <ClaySelect TItem="PersonFilterLookup" TValue="int?" DataSource="ProjectData"
+                            Value="Query.BusinessProject" ValueChanged="SetProject"
+                            ValueSelector="@(item => (int?)item.Id)" TextSelector="@(item => item.Name)" Options="_projectOptions" />
+                <ClayCheckbox State="Query.SubBusinessProject" StateChanged="SetSubProjects"
+                              Disabled="@(Query.ProjectLocked || Query.AllBusinessProject == 1)" Label="включая подпроекты" />
+            }
+        </ChildContent>
+    </ClayFilterSection>
+    }
+
+    <ClayFilterSection Options="AreaSection">
+        <Header><ClayCheckbox State="AreaEnabled" StateChanged="SetAreaEnabled" Label="Страна регистрации"
+                              Title="Использовать ограничения по стране регистрации при поиске" /></Header>
+        <ChildContent>
+        @if (AreaEnabled)
+        {
+            <ClaySelect TItem="PersonFilterLookup" TValue="int?" DataSource="CountryData"
+                        Value="AreaValue" ValueChanged="SetArea"
+                        ValueSelector="@(item => (int?)item.Id)" TextSelector="@(item => item.Name)" Options="_countryOptions" />
+        }
+    </ChildContent>
+    </ClayFilterSection>
+
+    <ClayFilterSection Options="LegalFormSection">
+        <Header><ClayCheckbox State="LegalFormEnabled" StateChanged="SetLegalFormEnabled" Label="Организационно-правовая форма"
+                              Title="Использовать ограничения по организационно-правовой форме при поиске" /></Header>
+        <ChildContent>
+        @if (LegalFormEnabled)
+        {
+            <ClayDropDownList TItem="PersonFilterLookup" TValue="int?" Items="_visibleLegalForms"
+                              Value="LegalFormValue" ValueChanged="SetLegalForm"
+                              ValueSelector="@(item => (int?)item.Id)" TextSelector="@(item => item.Name)" Options="_legalFormOptions" />
+        }
+    </ChildContent>
+    </ClayFilterSection>
+
+    <ClayFilterSection Options="UsersSection">
+        <Header><ClayCheckbox State="UsersEnabled" StateChanged="SetUsersEnabled" Label="Ответственные сотрудники"
+                              Title="Использовать ограничения по ответственным сотрудникам при поиске" /></Header>
+        <ChildContent>
+        @if (UsersEnabled)
+        {
+            <ClaySelect TItem="Employee" TValue="int?" DataSource="EmployeeData"
+                        Value="_employeeToAdd" ValueChanged="AddEmployee" SelectedItemChanged="SetEmployeeItem"
+                        ValueSelector="@(item => (int?)item.Id)" TextSelector="@(item => item.Name)" Options="_employeeOptions" />
+            @foreach (var id in Query.ResponsibleEmployees ?? [])
+            {
+                <div>
+                    <ClayButton Icon="@Icons.Material.Filled.Remove" Text="Удалить из критерия поиска"
+                                OnClick="@(() => RemoveEmployee(id))" />
+                    <span>@EmployeeName(id)</span>
+                </div>
+            }
+            @if (Query.ResponsibleEmployees?.Count == 0)
+            {
+                <span>отсутствуют</span>
+            }
+        }
+    </ChildContent>
+    </ClayFilterSection>
+
+    <ClayFilterSection Options="ThemesSection">
+        <Header><ClayCheckbox State="ThemesEnabled" StateChanged="SetThemesEnabled" Label="Типы лиц"
+                              Title="Использовать ограничения по типам лиц при поиске" /></Header>
+        <ChildContent>
+        @if (ThemesEnabled)
+        {
+            <ClaySelect TItem="PersonFilterLookup" TValue="int?" DataSource="ThemeData"
+                        Value="_themeToAdd" ValueChanged="AddTheme" SelectedItemChanged="SetThemeItem"
+                        ValueSelector="@(item => (int?)item.Id)" TextSelector="@(item => item.Name)" Options="_themeOptions" />
+            @foreach (var id in Query.Themes ?? [])
+            {
+                <div>
+                    <ClayButton Icon="@Icons.Material.Filled.Remove" Text="Удалить из критерия поиска"
+                                OnClick="@(() => RemoveTheme(id))" />
+                    <span>@ThemeName(id)</span>
+                </div>
+            }
+            @if (Query.Themes?.Count == 0)
+            {
+                <span>отсутствуют</span>
+            }
+            else
+            {
+                <ClayCheckbox State="Query.SubThemes" StateChanged="SetSubThemes" Label="включая подтипы" />
+            }
+        }
+    </ChildContent>
+    </ClayFilterSection>
+
+    <div class="clay-filter-reset"><ClayToolbarButton Options="ResetOptions" OnClick="OnReset" /></div>
+}
+
+@code {
+    private static readonly ClayFilterSectionOptions TypeSection = new() { Label = "Показывать только" };
+    private static readonly ClayFilterSectionOptions CheckSection = new() { Label = "Достоверность лица" };
+    private static readonly ClayFilterSectionOptions ProjectSection = new() { Label = "Бизнес-проект" };
+    private static readonly ClayFilterSectionOptions AreaSection = new() { Label = "Страна регистрации" };
+    private static readonly ClayFilterSectionOptions LegalFormSection = new() { Label = "Организационно-правовая форма" };
+    private static readonly ClayFilterSectionOptions UsersSection = new() { Label = "Ответственные сотрудники" };
+    private static readonly ClayFilterSectionOptions ThemesSection = new() { Label = "Типы лиц" };
+    private static readonly ClayToolbarButtonOptions ResetOptions = new() { Text = "Убрать ограничения на поиск" };
+    private readonly CancellationTokenSource _lifetime = new();
+    private readonly ClaySelectOptions _projectOptions = new() { Label = "только по", Placeholder = "Бизнес-проект", MaxItems = 9 };
+    private readonly ClaySelectOptions _countryOptions = new() { Placeholder = "Выберите...", MaxItems = 9 };
+    private readonly ClaySelectOptions _employeeOptions = new() { Placeholder = "Выбрать список ответственных сотрудников", MaxItems = 9 };
+    private readonly ClaySelectOptions _themeOptions = new() { Placeholder = "Выбрать список типов лиц как критерий поиска по лицам", MaxItems = 9 };
+    private readonly ClayDropDownListOptions _legalFormOptions = new() { Placeholder = "не указана" };
+    private IReadOnlyList<PersonFilterLookup> _forms = [];
+    private IReadOnlyList<PersonFilterLookup> _visibleLegalForms = [];
+    private Dictionary<int, string> _employeeNames = [];
+    private Dictionary<int, string> _themeNames = [];
+    private Employee? _employeeItem;
+    private PersonFilterLookup? _themeItem;
+    private int? _employeeToAdd;
+    private int? _themeToAdd;
+    private bool _loading = true;
+    private bool _disposed;
+
+    /// <summary>Состояние и условия текущего поиска.</summary>
+    [Parameter, EditorRequired] public PersonSearchSession Search { get; set; } = null!;
+
+    /// <summary>Текущий сотрудник, от ролей которого зависит выбор проекта.</summary>
+    [Parameter, EditorRequired] public Employee CurrentUser { get; set; } = null!;
+
+    /// <summary>Сброс только редактируемых условий.</summary>
+    [Parameter] public EventCallback OnReset { get; set; }
+
+    [Inject(Key = "project")] private PersonFilterLookupDataSource ProjectData { get; set; } = null!;
+    [Inject(Key = "country")] private PersonFilterLookupDataSource CountryData { get; set; } = null!;
+    [Inject(Key = "theme")] private PersonFilterLookupDataSource ThemeData { get; set; } = null!;
+    [Inject(Key = "incorporationForm")] private PersonFilterLookupDataSource IncorporationFormData { get; set; } = null!;
+    [Inject] private EmployeeSelectDataSource EmployeeData { get; set; } = null!;
+    [Inject(Key = "DS_user")] private DbManager UsersDb { get; set; } = null!;
+
+    private PersonSearchQuery Query => Search.Query;
+    private bool TypeEnabled => Query.PersonType.HasValue;
+    private bool CheckEnabled => Query.PersonCheck.HasValue;
+    private bool ProjectEnabled => Query.BusinessProject.HasValue || Query.AllBusinessProject.HasValue;
+    private bool AreaEnabled => Query.Area.HasValue;
+    private bool LegalFormEnabled => Query.LegalForm.HasValue;
+    private bool UsersEnabled => Query.ResponsibleEmployees is not null;
+    private bool ThemesEnabled => Query.Themes is not null;
+    private bool CanSelectProject => PersonAccessPolicy.CanSelectBusinessProject(CurrentUser);
+    private int? AreaValue => Query.Area is > 0 ? Query.Area : null;
+    private int? LegalFormValue => Query.LegalForm is > 0 ? Query.LegalForm : null;
+    private IEnumerable<PersonFilterLookup> LegalForms
+    {
+        get
+        {
+            var forms = Query.PersonType is 1 or 2 ? _forms.Where(item => item.PersonKind == Query.PersonType) : _forms;
+            if (LegalFormValue is int selected && forms.All(item => item.Id != selected))
+                forms = _forms.Where(item => item.Id == selected).Concat(forms);
+            return forms;
+        }
+    }
+
+    /// <inheritdoc />
+    protected override void OnParametersSet() => SyncOptions();
+
+    /// <inheritdoc />
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+        try
+        {
+            _forms = (await IncorporationFormData.GetAllAsync(_lifetime.Token)).ToArray();
+            if (Query.ResponsibleEmployees is { Count: > 0 } employees)
+                _employeeNames = (await EmployeeSearchData.ReadNamesAsync(UsersDb, employees, _lifetime.Token))
+                    .ToDictionary(item => item.Id, item => item.Name);
+            if (Query.Themes is { Count: > 0 } themes)
+                _themeNames = (await ThemeData.GetByIdsAsync(themes, _lifetime.Token)).ToDictionary(item => item.Id, item => item.Name);
+        }
+        catch (OperationCanceledException) when (_disposed) { }
+        catch (SqlException) { }
+        finally
+        {
+            _loading = false;
+            SyncOptions();
+            if (!_disposed) await InvokeAsync(StateHasChanged);
+        }
+    }
+
+    private static bool HasFlag(int? value, int flag) => (value & flag) != 0;
+
+    private void Update(Func<PersonSearchQuery, PersonSearchQuery> update)
+    {
+        Search.UpdateQuery(update);
+        SyncOptions();
+    }
+
+    private void SyncOptions()
+    {
+        _visibleLegalForms = LegalForms.ToArray();
+        _projectOptions.Disabled = !ProjectEnabled || Query.ProjectLocked || Query.AllBusinessProject == 1;
+        _countryOptions.Disabled = !AreaEnabled;
+        _employeeOptions.Disabled = !UsersEnabled;
+        _themeOptions.Disabled = !ThemesEnabled;
+        _legalFormOptions.Disabled = !LegalFormEnabled;
+    }
+
+    private void SetTypeEnabled(bool? enabled) => Update(query => query with { PersonType = enabled == true ? query.PersonType ?? 7 : null });
+    private void SetTypeFlag(int flag, bool? selected) => Update(query => query with { PersonType = Flag(query.PersonType, flag, selected) });
+    private void SetCheckEnabled(bool? enabled) => Update(query => query with { PersonCheck = enabled == true ? query.PersonCheck ?? 3 : null });
+    private void SetCheckFlag(int flag, bool? selected) => Update(query => query with { PersonCheck = Flag(query.PersonCheck, flag, selected) });
+    private void SetProjectEnabled(bool? enabled) => Update(query => query with
+    {
+        BusinessProject = enabled == true ? query.BusinessProject : null,
+        AllBusinessProject = enabled == true ? query.AllBusinessProject ?? 0 : null,
+        SubBusinessProject = enabled == true && query.SubBusinessProject
+    });
+    private void SetAllProjects(bool? all) => Update(query => query with { AllBusinessProject = all == true ? 1 : 0 });
+    private void SetProject(int? id) => Update(query => query with { BusinessProject = id });
+    private void SetSubProjects(bool? value) => Update(query => query with { SubBusinessProject = value == true });
+    private void SetAreaEnabled(bool? enabled) => Update(query => query with { Area = enabled == true ? query.Area ?? 0 : null });
+    private void SetArea(int? id) => Update(query => query with { Area = id ?? 0 });
+    private void SetLegalFormEnabled(bool? enabled) => Update(query => query with { LegalForm = enabled == true ? query.LegalForm ?? 0 : null });
+    private void SetLegalForm(int? id) => Update(query => query with { LegalForm = id ?? 0 });
+    private void SetUsersEnabled(bool? enabled) => Update(query => query with { ResponsibleEmployees = enabled == true ? query.ResponsibleEmployees ?? [] : null });
+    private void SetThemesEnabled(bool? enabled) => Update(query => query with
+    {
+        Themes = enabled == true ? query.Themes ?? [] : null,
+        SubThemes = enabled == true && query.SubThemes
+    });
+    private void SetSubThemes(bool? value) => Update(query => query with { SubThemes = value == true });
+
+    private void SetEmployeeItem(Employee? item)
+    {
+        _employeeItem = item;
+        if (item is not null && Query.ResponsibleEmployees?.Contains(item.Id) == true)
+            _employeeNames[item.Id] = item.Name;
+    }
+
+    private void SetThemeItem(PersonFilterLookup? item)
+    {
+        _themeItem = item;
+        if (item is not null && Query.Themes?.Contains(item.Id) == true)
+            _themeNames[item.Id] = item.Name;
+    }
+
+    private void AddEmployee(int? id)
+    {
+        _employeeToAdd = null;
+        if (id is not > 0) return;
+        _employeeNames[id.Value] = _employeeItem?.Name ?? $"#{id}";
+        Update(query => query with { ResponsibleEmployees = Add(query.ResponsibleEmployees, id.Value) });
+        _employeeItem = null;
+    }
+
+    private void RemoveEmployee(int id) => Update(query => query with
+    {
+        ResponsibleEmployees = (query.ResponsibleEmployees ?? []).Where(item => item != id).ToArray()
+    });
+
+    private void AddTheme(int? id)
+    {
+        _themeToAdd = null;
+        if (id is not > 0) return;
+        _themeNames[id.Value] = _themeItem?.Name ?? $"#{id}";
+        Update(query => query with { Themes = Add(query.Themes, id.Value) });
+        _themeItem = null;
+    }
+
+    private void RemoveTheme(int id) => Update(query => query with
+    {
+        Themes = (query.Themes ?? []).Where(item => item != id).ToArray()
+    });
+
+    private string EmployeeName(int id) => _employeeNames.GetValueOrDefault(id) ?? $"#{id}";
+    private string ThemeName(int id) => _themeNames.GetValueOrDefault(id) ?? $"#{id}";
+
+    private static int Flag(int? value, int flag, bool? selected) => selected == true ? (value ?? 0) | flag : (value ?? 0) & ~flag;
+
+    private static IReadOnlyList<int> Add(IReadOnlyList<int>? ids, int id) =>
+        ids is null ? [id] : ids.Contains(id) ? ids : ids.Concat([id]).ToArray();
+
+    /// <inheritdoc />
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        _lifetime.Cancel();
+        _lifetime.Dispose();
+    }
+}
