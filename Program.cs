@@ -101,5 +101,6 @@ if (draftSettings.Enabled)
     DraftKeyEndpoint.Map(app);
 app.MapClayDialogResult();
 PersonDialogEndpoints.Map(app);
+PersonInfoEndpoints.Map(app);
 app.MapRazorComponents<App>().AddInteractiveServerRenderMode();
 app.Run();

@@ -85,9 +85,11 @@
                                     <Columns>
                                         <ClayColumn TEntity="PersonSearchRow" ColumnId="1">
                                             <CellTemplate>
-                                                <a href="@PersonUrl(context.Item.Id)" target="_blank" rel="noopener"
-                                                   @onclick:preventDefault @onclick:stopPropagation
-                                                   @onclick="@(() => OpenPersonAsync(context.Item.Id))">@context.Item.Name</a>
+                                                <PersonInfoHint PersonId="context.Item.Id">
+                                                    <a href="@PersonUrl(context.Item.Id)" target="_blank" rel="noopener"
+                                                       @onclick:preventDefault @onclick:stopPropagation
+                                                       @onclick="@(() => OpenPersonAsync(context.Item.Id))">@context.Item.Name</a>
+                                                </PersonInfoHint>
                                             </CellTemplate>
                                         </ClayColumn>
                                         <ClayColumn TEntity="PersonSearchRow" ColumnId="2" TextSelector="@(row => row.Inn)" />
