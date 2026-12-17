@@ -19,48 +19,15 @@
 @inject ClayFormWindowService Windows
 @inject DbManager Db
 
-<ClaySearchPage Title="Поиск по справочнику лиц">
+<ClaySearchPage Title="Поиск по справочнику лиц" HideTitle="true">
     <Commands>
-        <div class="clay-search-controls">
-            @if (_entry?.Return != PersonReturnMode.Browse)
-            {
-                <ClayButton Icon="@Icons.Material.Filled.Cancel" Text="Отмена" OnClick="CancelAsync"
-                            Disabled="@(!_ready || _returning)" />
-            }
-            <div class="clay-search-selection-actions">
-                <ClayToolbarButton Options="CreateJuridicalOptions" />
-                <ClayToolbarButton Options="CreateNaturalOptions" />
-            </div>
-            <ClayFilterSection Options="WhereSection">
-                <ChildContent>
-                    <ClayCheckbox State="WhereFlag(1)" StateChanged="@(value => SetWhereFlag(1, value))"
-                                  Disabled="@(!_ready || _search.Query.WhereSearchLocked)" Label="названия лиц" />
-                    <ClayCheckbox State="WhereFlag(2)" StateChanged="@(value => SetWhereFlag(2, value))"
-                                  Disabled="@(!_ready || _search.Query.WhereSearchLocked)" Label="реквизиты лиц" />
-                    <ClayCheckbox State="WhereFlag(4)" StateChanged="@(value => SetWhereFlag(4, value))"
-                                  Disabled="@(!_ready || _search.Query.WhereSearchLocked)" Label="контакты лиц" />
-                </ChildContent>
-            </ClayFilterSection>
-            <ClayFilterSection Options="HowSection">
-                <ChildContent>
-                    <ClayRadioGroup TValue="int" Items="HowSearchItems" Value="_search.Query.HowSearch"
-                                    ValueChanged="SetHowSearch" Options="HowSearchOptions" />
-                </ChildContent>
-            </ClayFilterSection>
-            <ClayEditorFocusScope Label="Текст поиска" Ready="_ready" AdvanceOnEnter="false" PreserveLayout="true">
-            <ClayFilterSection Options="SearchSection">
-                <ChildContent>
-                    <div class="clay-search-entry">
-                        <ClayButton Icon="@Icons.Material.Filled.Search" Text="поиск" OnClick="SearchAsync"
-                                    Disabled="@(!_ready || _search.Loading || _returning)" />
-                        <div class="clay-search-input" @onkeydown="SearchKeyAsync">
-                            <ClayText Value="@_search.Query.Search" ValueChanged="_search.EditSearch" Options="SearchOptions" />
-                        </div>
-                    </div>
-                </ChildContent>
-            </ClayFilterSection>
-            </ClayEditorFocusScope>
-        </div>
+        @if (_entry?.Return != PersonReturnMode.Browse)
+        {
+            <ClayButton Icon="@Icons.Material.Filled.Cancel" Text="Отмена" OnClick="CancelAsync"
+                        Disabled="@(!_ready || _returning)" />
+        }
+        <ClayToolbarButton Options="CreateJuridicalOptions" OnClick="CreateJuridical" />
+        <ClayToolbarButton Options="CreateNaturalOptions" OnClick="CreateNatural" />
     </Commands>
     <ChildContent>
         @if (_initialLoading)
@@ -73,6 +40,28 @@
         }
         else
         {
+            <MudPaper Class="clay-search-panel pa-4 pl-8 flex-1" Elevation="1">
+            <div class="clay-search-controls clay-search-controls--spaced">
+                <div class="clay-search-scope">
+                    <ClayCheckbox State="WhereFlag(1)" StateChanged="@(value => SetWhereFlag(1, value))"
+                                  Disabled="@(!_ready || _search.Query.WhereSearchLocked)" Label="названия лиц" />
+                    <ClayCheckbox State="WhereFlag(2)" StateChanged="@(value => SetWhereFlag(2, value))"
+                                  Disabled="@(!_ready || _search.Query.WhereSearchLocked)" Label="реквизиты лиц" />
+                    <ClayCheckbox State="WhereFlag(4)" StateChanged="@(value => SetWhereFlag(4, value))"
+                                  Disabled="@(!_ready || _search.Query.WhereSearchLocked)" Label="контакты лиц" />
+                </div>
+                <div class="clay-search-scope">
+                    <ClayRadioGroup TValue="int" Items="HowSearchItems" Value="_search.Query.HowSearch"
+                                    ValueChanged="SetHowSearch" Options="HowSearchOptions" />
+                </div>
+                <div class="clay-search-entry clay-search-entry--reduced">
+                    <ClayButton Icon="@Icons.Material.Filled.Search" Text="поиск" OnClick="SearchAsync"
+                                Disabled="@(!_ready || _search.Loading || _returning)" />
+                    <div class="clay-search-input" @onkeydown="SearchKeyAsync">
+                        <ClayText @ref="_searchText" Value="@_search.Query.Search" ValueChanged="_search.EditSearch" Options="SearchOptions" />
+                    </div>
+                </div>
+            </div>
             <ClayTreePanel TreeLabel="Дополнительные параметры">
                 <Tree>
                     <PersonSearchFilters Search="_search" CurrentUser="CurrentUser!" OnReset="Reset" />
@@ -118,6 +107,7 @@
                     </div>
                 </Details>
             </ClayTreePanel>
+            </MudPaper>
         }
     </ChildContent>
 </ClaySearchPage>
@@ -128,12 +118,9 @@
         Label = "Поиск",
         Placeholder = "Поиск по псевдониму, реквизитам и контактам"
     };
-    private static readonly ClayFilterSectionOptions WhereSection = new() { Label = "Область поиска", ShowHeader = false };
-    private static readonly ClayFilterSectionOptions HowSection = new() { Label = "Способ поиска", ShowHeader = false, Class = "clay-search-scope" };
-    private static readonly ClayFilterSectionOptions SearchSection = new() { Label = "Текст поиска", ShowHeader = false, Class = "clay-search-entry clay-search-entry--wide" };
     private static readonly ClayRadioGroupOptions HowSearchOptions = new() { Class = "clay-search-scope" };
-    private static readonly ClayToolbarButtonOptions CreateJuridicalOptions = new() { Text = "Создание юридического лица", Icon = Icons.Material.Filled.Home, Disabled = true };
-    private static readonly ClayToolbarButtonOptions CreateNaturalOptions = new() { Text = "Создание физического лица", Icon = Icons.Material.Filled.Person, Disabled = true };
+    private static readonly ClayToolbarButtonOptions CreateJuridicalOptions = new() { Text = "Создание юридического лица", Icon = Icons.Material.Filled.Home };
+    private static readonly ClayToolbarButtonOptions CreateNaturalOptions = new() { Text = "Создание физического лица", Icon = Icons.Material.Filled.Person };
     private static readonly ClayRadioOption<int>[] HowSearchItems = [new(1, "содержат"), new(2, "начинаются с")];
     private readonly PersonSearchSession _search = new();
     private readonly CancellationTokenSource _lifetime = new();
@@ -146,6 +133,7 @@
 
     [Inject(Key = "DS_user")] private DbManager UsersDb { get; set; } = null!;
     private Employee? CurrentUser { get; set; }
+    private ClayText? _searchText;
     private PersonDialogEntry? _entry;
     private PersonEditorPreferences _preferences = PersonEditorPreferences.Default;
     private string? _requestId;
@@ -180,6 +168,7 @@
             _preferences = await PersonSettingsData.LoadAsync(UsersDb, _entry.Clid, _lifetime.Token);
             _search.Initialize(request.WithDefaults(_preferences.Search).Query);
             _ready = true;
+            if (_searchText is not null) await _searchText.FocusAsync();
             await _search.InitializeAsync(ReadPageAsync, _preferences.PageSize, request.Execute, _lifetime.Token);
         }
         catch (OperationCanceledException) when (_disposed) { }
@@ -285,6 +274,10 @@
             _returning = false;
         }
     }
+
+    private void CreateJuridical() => Snackbar.Add("Создание юридического лица будет подключено на этапе P26.", Severity.Info);
+
+    private void CreateNatural() => Snackbar.Add("Создание физического лица будет подключено на этапе P24.", Severity.Info);
 
     private async Task CancelAsync()
     {

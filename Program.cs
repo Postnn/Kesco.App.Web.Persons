@@ -52,6 +52,7 @@ builder.Services.AddScoped(scope => new EmployeeSelectDataSource(scope.GetRequir
 builder.Services.AddClayEntityPresence();
 builder.Services.AddScoped<ClayDbReconnectService>();
 builder.Services.AddScoped<ClayFormWindowService>();
+builder.Services.AddScoped<ClaySelectAdvancedSearchService>();
 builder.Services.AddSingleton<ClayDialogRegistry>();
 builder.Services.AddScoped<PersonDialogCoordinator>();
 builder.Services.AddScoped<Clayzor.Lib.Entities.Persons.PersonEditorSession>();

@@ -1,10 +1,12 @@
+@using System.Text.Json
 @using Clayzor.Lib.DALC
 @using Clayzor.Lib.Entities.Inventory
 @using Clayzor.Lib.Entities.Persons
 @using Clayzor.Lib.Web.Controls.Components.Select
-@using Clayzor.Lib.Web.DBSelect.Employees
+@using Clayzor.Lib.Web.Controls.Services
 @using Clayzor.Lib.Web.DBSelect.Persons
 @using Kesco.App.Web.Persons.Services
+@using Microsoft.AspNetCore.WebUtilities
 @using Microsoft.Data.SqlClient
 @implements IDisposable
 
@@ -86,14 +88,17 @@ else
     </ClayFilterSection>
 
     <ClayFilterSection Options="UsersSection">
-        <Header><ClayCheckbox State="UsersEnabled" StateChanged="SetUsersEnabled" Label="Ответственные сотрудники"
-                              Title="Использовать ограничения по ответственным сотрудникам при поиске" /></Header>
+        <Header>
+            <div class="clay-filter-section__header-command">
+                <ClayCheckbox State="UsersEnabled" StateChanged="SetUsersEnabled" Label="Ответственные сотрудники"
+                              Title="Использовать ограничения по ответственным сотрудникам при поиске" />
+                <ClayButton Icon="@Icons.Material.Filled.Add" Text="Добавить ответственных сотрудников"
+                            Disabled="@(!UsersEnabled || _openingEmployees)" OnClick="OpenEmployeesAsync" />
+            </div>
+        </Header>
         <ChildContent>
         @if (UsersEnabled)
         {
-            <ClaySelect TItem="Employee" TValue="int?" DataSource="EmployeeData"
-                        Value="_employeeToAdd" ValueChanged="AddEmployee" SelectedItemChanged="SetEmployeeItem"
-                        ValueSelector="@(item => (int?)item.Id)" TextSelector="@(item => item.Name)" Options="_employeeOptions" />
             @foreach (var id in Query.ResponsibleEmployees ?? [])
             {
                 <div>
@@ -111,14 +116,17 @@ else
     </ClayFilterSection>
 
     <ClayFilterSection Options="ThemesSection">
-        <Header><ClayCheckbox State="ThemesEnabled" StateChanged="SetThemesEnabled" Label="Типы лиц"
-                              Title="Использовать ограничения по типам лиц при поиске" /></Header>
+        <Header>
+            <div class="clay-filter-section__header-command">
+                <ClayCheckbox State="ThemesEnabled" StateChanged="SetThemesEnabled" Label="Типы лиц"
+                              Title="Использовать ограничения по типам лиц при поиске" />
+                <ClayButton Icon="@Icons.Material.Filled.Add" Text="Добавить типы лиц"
+                            Disabled="@(!ThemesEnabled || _openingThemes)" OnClick="OpenThemesAsync" />
+            </div>
+        </Header>
         <ChildContent>
         @if (ThemesEnabled)
         {
-            <ClaySelect TItem="PersonFilterLookup" TValue="int?" DataSource="ThemeData"
-                        Value="_themeToAdd" ValueChanged="AddTheme" SelectedItemChanged="SetThemeItem"
-                        ValueSelector="@(item => (int?)item.Id)" TextSelector="@(item => item.Name)" Options="_themeOptions" />
             @foreach (var id in Query.Themes ?? [])
             {
                 <div>
@@ -143,29 +151,25 @@ else
 }
 
 @code {
-    private static readonly ClayFilterSectionOptions TypeSection = new() { Label = "Показывать только" };
-    private static readonly ClayFilterSectionOptions CheckSection = new() { Label = "Достоверность лица" };
-    private static readonly ClayFilterSectionOptions ProjectSection = new() { Label = "Бизнес-проект" };
+    private static readonly ClayFilterSectionOptions TypeSection = new() { Label = "Показывать только", Class = "clay-filter-section--inline" };
+    private static readonly ClayFilterSectionOptions CheckSection = new() { Label = "Достоверность лица", Class = "clay-filter-section--inline" };
+    private static readonly ClayFilterSectionOptions ProjectSection = new() { Label = "Бизнес-проект", Class = "clay-filter-section--project" };
     private static readonly ClayFilterSectionOptions AreaSection = new() { Label = "Страна регистрации" };
     private static readonly ClayFilterSectionOptions LegalFormSection = new() { Label = "Организационно-правовая форма" };
     private static readonly ClayFilterSectionOptions UsersSection = new() { Label = "Ответственные сотрудники" };
     private static readonly ClayFilterSectionOptions ThemesSection = new() { Label = "Типы лиц" };
     private static readonly ClayToolbarButtonOptions ResetOptions = new() { Text = "Убрать ограничения на поиск" };
     private readonly CancellationTokenSource _lifetime = new();
-    private readonly ClaySelectOptions _projectOptions = new() { Label = "только по", Placeholder = "Бизнес-проект", MaxItems = 9 };
+    private readonly ClaySelectOptions _projectOptions = new() { Label = "только по", LabelPlacement = ClayLabelPlacement.Left, Class = "clay-filter-project-selector", Placeholder = "Бизнес-проект", MaxItems = 9 };
     private readonly ClaySelectOptions _countryOptions = new() { Placeholder = "Выберите...", MaxItems = 9 };
-    private readonly ClaySelectOptions _employeeOptions = new() { Placeholder = "Выбрать список ответственных сотрудников", MaxItems = 9 };
-    private readonly ClaySelectOptions _themeOptions = new() { Placeholder = "Выбрать список типов лиц как критерий поиска по лицам", MaxItems = 9 };
     private readonly ClayDropDownListOptions _legalFormOptions = new() { Placeholder = "не указана" };
     private IReadOnlyList<PersonFilterLookup> _forms = [];
     private IReadOnlyList<PersonFilterLookup> _visibleLegalForms = [];
     private Dictionary<int, string> _employeeNames = [];
     private Dictionary<int, string> _themeNames = [];
-    private Employee? _employeeItem;
-    private PersonFilterLookup? _themeItem;
-    private int? _employeeToAdd;
-    private int? _themeToAdd;
     private bool _loading = true;
+    private bool _openingEmployees;
+    private bool _openingThemes;
     private bool _disposed;
 
     /// <summary>Состояние и условия текущего поиска.</summary>
@@ -181,8 +185,10 @@ else
     [Inject(Key = "country")] private PersonFilterLookupDataSource CountryData { get; set; } = null!;
     [Inject(Key = "theme")] private PersonFilterLookupDataSource ThemeData { get; set; } = null!;
     [Inject(Key = "incorporationForm")] private PersonFilterLookupDataSource IncorporationFormData { get; set; } = null!;
-    [Inject] private EmployeeSelectDataSource EmployeeData { get; set; } = null!;
     [Inject(Key = "DS_user")] private DbManager UsersDb { get; set; } = null!;
+    [Inject] private IConfiguration Config { get; set; } = null!;
+    [Inject] private ClaySelectAdvancedSearchService AdvancedSearch { get; set; } = null!;
+    [Inject] private ISnackbar Snackbar { get; set; } = null!;
 
     private PersonSearchQuery Query => Search.Query;
     private bool TypeEnabled => Query.PersonType.HasValue;
@@ -245,8 +251,6 @@ else
         _visibleLegalForms = LegalForms.ToArray();
         _projectOptions.Disabled = !ProjectEnabled || Query.ProjectLocked || Query.AllBusinessProject == 1;
         _countryOptions.Disabled = !AreaEnabled;
-        _employeeOptions.Disabled = !UsersEnabled;
-        _themeOptions.Disabled = !ThemesEnabled;
         _legalFormOptions.Disabled = !LegalFormEnabled;
     }
 
@@ -275,42 +279,96 @@ else
     });
     private void SetSubThemes(bool? value) => Update(query => query with { SubThemes = value == true });
 
-    private void SetEmployeeItem(Employee? item)
+    private async Task OpenEmployeesAsync()
     {
-        _employeeItem = item;
-        if (item is not null && Query.ResponsibleEmployees?.Contains(item.Id) == true)
-            _employeeNames[item.Id] = item.Name;
+        if (_openingEmployees || !UsersEnabled || _disposed) return;
+        var address = Config["URI_user_search"];
+        if (string.IsNullOrWhiteSpace(address))
+        {
+            Snackbar.Add("Не настроен адрес поиска сотрудников.", Severity.Error);
+            return;
+        }
+
+        _openingEmployees = true;
+        try
+        {
+            address = QueryHelpers.AddQueryString(address, "selectedid", string.Join(',', Query.ResponsibleEmployees ?? []));
+            await AdvancedSearch.OpenRecoverableAsync(address, true, Guid.NewGuid().ToString("N"),
+                token => Task.FromResult(!_disposed && UsersEnabled),
+                (_, _) => Task.CompletedTask, ApplyEmployeesAsync, _lifetime.Token);
+        }
+        catch (OperationCanceledException) when (_disposed) { }
+        catch (Exception error) when (error is JSException or InvalidOperationException or ArgumentException)
+        {
+            if (!_disposed) Snackbar.Add("Не удалось открыть расширенный поиск сотрудников.", Severity.Error);
+        }
+        finally
+        {
+            _openingEmployees = false;
+            if (!_disposed) await InvokeAsync(StateHasChanged);
+        }
     }
 
-    private void SetThemeItem(PersonFilterLookup? item)
+    private Task<ClaySelectReturnDecision> ApplyEmployeesAsync(JsonElement value, CancellationToken token)
     {
-        _themeItem = item;
-        if (item is not null && Query.Themes?.Contains(item.Id) == true)
-            _themeNames[item.Id] = item.Name;
+        if (_disposed || !UsersEnabled || token.IsCancellationRequested)
+            return Task.FromResult(ClaySelectReturnDecision.Stale);
+        var choices = PersonDialogResult.ParseSelection(value.GetRawText());
+        if (value.GetArrayLength() > 0 && choices.Count == 0)
+            return Task.FromResult(ClaySelectReturnDecision.Rejected);
+        foreach (var choice in choices)
+            if (choice.Label.Length > 0) _employeeNames[choice.Id] = choice.Label;
+        Update(query => query with { ResponsibleEmployees = choices.Select(choice => choice.Id).ToArray() });
+        return Task.FromResult(ClaySelectReturnDecision.Accepted);
     }
 
-    private void AddEmployee(int? id)
+    private async Task OpenThemesAsync()
     {
-        _employeeToAdd = null;
-        if (id is not > 0) return;
-        _employeeNames[id.Value] = _employeeItem?.Name ?? $"#{id}";
-        Update(query => query with { ResponsibleEmployees = Add(query.ResponsibleEmployees, id.Value) });
-        _employeeItem = null;
+        if (_openingThemes || !ThemesEnabled || _disposed) return;
+        var address = Config["URI_theme_search"];
+        if (string.IsNullOrWhiteSpace(address))
+        {
+            Snackbar.Add("Не настроен адрес поиска типов лиц.", Severity.Error);
+            return;
+        }
+
+        _openingThemes = true;
+        try
+        {
+            address = QueryHelpers.AddQueryString(address, "selectedid", string.Join(',', Query.Themes ?? []));
+            await AdvancedSearch.OpenRecoverableAsync(address, true, Guid.NewGuid().ToString("N"),
+                token => Task.FromResult(!_disposed && ThemesEnabled),
+                (_, _) => Task.CompletedTask, ApplyThemesAsync, _lifetime.Token);
+        }
+        catch (OperationCanceledException) when (_disposed) { }
+        catch (Exception error) when (error is JSException or InvalidOperationException or ArgumentException)
+        {
+            if (!_disposed) Snackbar.Add("Не удалось открыть расширенный поиск типов лиц.", Severity.Error);
+        }
+        finally
+        {
+            _openingThemes = false;
+            if (!_disposed) await InvokeAsync(StateHasChanged);
+        }
+    }
+
+    private Task<ClaySelectReturnDecision> ApplyThemesAsync(JsonElement value, CancellationToken token)
+    {
+        if (_disposed || !ThemesEnabled || token.IsCancellationRequested)
+            return Task.FromResult(ClaySelectReturnDecision.Stale);
+        var choices = PersonDialogResult.ParseSelection(value.GetRawText());
+        if (value.GetArrayLength() > 0 && choices.Count == 0)
+            return Task.FromResult(ClaySelectReturnDecision.Rejected);
+        foreach (var choice in choices)
+            if (choice.Label.Length > 0) _themeNames[choice.Id] = choice.Label;
+        Update(query => query with { Themes = choices.Select(choice => choice.Id).ToArray() });
+        return Task.FromResult(ClaySelectReturnDecision.Accepted);
     }
 
     private void RemoveEmployee(int id) => Update(query => query with
     {
         ResponsibleEmployees = (query.ResponsibleEmployees ?? []).Where(item => item != id).ToArray()
     });
-
-    private void AddTheme(int? id)
-    {
-        _themeToAdd = null;
-        if (id is not > 0) return;
-        _themeNames[id.Value] = _themeItem?.Name ?? $"#{id}";
-        Update(query => query with { Themes = Add(query.Themes, id.Value) });
-        _themeItem = null;
-    }
 
     private void RemoveTheme(int id) => Update(query => query with
     {
@@ -321,9 +379,6 @@ else
     private string ThemeName(int id) => _themeNames.GetValueOrDefault(id) ?? $"#{id}";
 
     private static int Flag(int? value, int flag, bool? selected) => selected == true ? (value ?? 0) | flag : (value ?? 0) & ~flag;
-
-    private static IReadOnlyList<int> Add(IReadOnlyList<int>? ids, int id) =>
-        ids is null ? [id] : ids.Contains(id) ? ids : ids.Concat([id]).ToArray();
 
     /// <inheritdoc />
     public void Dispose()
