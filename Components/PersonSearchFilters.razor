@@ -293,6 +293,7 @@ else
         try
         {
             address = QueryHelpers.AddQueryString(address, "selectedid", string.Join(',', Query.ResponsibleEmployees ?? []));
+            address = QueryHelpers.AddQueryString(address, "returnFormat", "items");
             await AdvancedSearch.OpenRecoverableAsync(address, true, Guid.NewGuid().ToString("N"),
                 token => Task.FromResult(!_disposed && UsersEnabled),
                 (_, _) => Task.CompletedTask, ApplyEmployeesAsync, _lifetime.Token);
@@ -336,6 +337,7 @@ else
         try
         {
             address = QueryHelpers.AddQueryString(address, "selectedid", string.Join(',', Query.Themes ?? []));
+            address = QueryHelpers.AddQueryString(address, "returnFormat", "items");
             await AdvancedSearch.OpenRecoverableAsync(address, true, Guid.NewGuid().ToString("N"),
                 token => Task.FromResult(!_disposed && ThemesEnabled),
                 (_, _) => Task.CompletedTask, ApplyThemesAsync, _lifetime.Token);
