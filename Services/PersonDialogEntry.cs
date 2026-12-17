@@ -1,3 +1,4 @@
+using Clayzor.Lib.Web.Controls.Services;
 using System.Globalization;
 using System.Text.Json;
 using Microsoft.AspNetCore.WebUtilities;
@@ -52,8 +53,8 @@ public sealed record PersonDialogEntry(int Clid, string Control, PersonReturnMod
         if (result == PersonReturnMode.Clay)
         {
             var origin = Read("returnOrigin");
-            if (!Guid.TryParseExact(Read("requestId"), "N", out _) || origin != address.GetLeftPart(UriPartial.Authority) &&
-                !config.GetSection("Persons:ReturnOrigins").GetChildren().Any(x => origin != null && x.Value == origin))
+            if (!Guid.TryParseExact(Read("requestId"), "N", out _) ||
+                !ClayReturnOrigins.Allows(address, origin, ClayReturnOrigins.For(config, "Persons")))
                 throw new FormatException("Не подтверждён адрес вызывающего окна.");
         }
         return new(clid, control, result, Read("callbackKey"), Read("callbackUrl"), section, Read("title") ?? "", ids);
