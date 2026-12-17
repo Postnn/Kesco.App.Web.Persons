@@ -71,16 +71,10 @@
                         @if (_search.HasQuery)
                         {
                             <section class="clay-search-matches" aria-label="Результаты поиска">
-                                <div class="clay-search-summary">
-                                    @if (_search.Failed)
-                                    {
-                                        <text>Поиск не выполнен. Подробности ошибки приведены выше.</text>
-                                    }
-                                    else
-                                    {
-                                        <text>Найдено: @_search.TotalCount</text>
-                                    }
-                                </div>
+                                @if (_search.Failed)
+                                {
+                                    <div class="clay-search-summary">Поиск не выполнен. Подробности ошибки приведены выше.</div>
+                                }
                                 <ClayGrid TEntity="PersonSearchRow" Items="_search.Rows" Options="_gridOptions"
                                           Loading="_search.Loading" TotalCount="_search.TotalCount" PageNumber="_search.PageNumber"
                                           OnQueryChanged="ChangePageAsync" RowActions="ResultActions">
