@@ -1,0 +1,159 @@
+@page "/Dossier"
+@page "/Dossier.aspx"
+@page "/Employee.aspx"
+@using Clayzor.Lib.DALC
+@using Clayzor.Lib.Entities.Inventory
+@using Clayzor.Lib.Entities.Persons
+@using Kesco.App.Web.Persons.Services
+@using Microsoft.Data.SqlClient
+@implements IDisposable
+@inject NavigationManager Navigation
+@inject AuthenticationStateProvider Auth
+
+<PageTitle>@_title</PageTitle>
+<ClayPageHeader Title="@_title" />
+<ClayEntityForm Loading="_loading" LoadingText="Загрузка досье…">
+    <ChildContent>
+        @if (_message is not null)
+        {
+            <MudAlert Severity="Severity.Warning">@_message</MudAlert>
+        }
+        else if (_entry?.Status == PersonDossierEntryStatus.Ready)
+        {
+            <section aria-label="Основные сведения">
+                <dl>
+                    <dt>Псевдоним</dt>
+                    <dd>@_entry.PersonName</dd>
+                    <dt>Код лица</dt>
+                    <dd>@_entry.PersonId</dd>
+                    @if (_entry.EmployeeId.HasValue)
+                    {
+                        <dt>Сотрудник</dt>
+                        <dd>@_entry.EmployeeId @_entry.EmployeeName</dd>
+                    }
+                </dl>
+            </section>
+        }
+        else if (_entry?.Status == PersonDossierEntryStatus.EmployeeWithoutPerson)
+        {
+            <MudAlert Severity="Severity.Info">Сотрудник не связан с физическим лицом.</MudAlert>
+        }
+        else if (_entry is not null)
+        {
+            <MudAlert Severity="Severity.Warning">@Message(_entry.Status)</MudAlert>
+        }
+    </ChildContent>
+</ClayEntityForm>
+
+@code {
+    private readonly CancellationTokenSource _lifetime = new();
+    private CancellationTokenSource? _pending;
+    private PersonDossierRequest? _request;
+    private PersonDossierEntry? _entry;
+    private string _title = "Досье лица";
+    private string? _message;
+    private bool _loading = true;
+    private bool _loadPending;
+    private int _version;
+    private bool _disposed;
+
+    [SupplyParameterFromQuery(Name = "id")] private string? Id { get; set; }
+    [SupplyParameterFromQuery(Name = "employeeid")] private string? EmployeeId { get; set; }
+    [SupplyParameterFromQuery(Name = "PersonMainMenu")] private string? PersonMainMenu { get; set; }
+    [SupplyParameterFromQuery(Name = "hideoldver")] private string? HideOldVersion { get; set; }
+    [Inject(Key = "DS_person")] private DbManager Persons { get; set; } = null!;
+    [Inject(Key = "DS_user")] private DbManager Users { get; set; } = null!;
+    private Employee? CurrentUser { get; set; }
+
+    /// <inheritdoc />
+    protected override void OnParametersSet()
+    {
+        _pending?.Cancel();
+        _version++;
+        _entry = null;
+        _message = null;
+        _title = "Досье лица";
+        _loading = true;
+        _loadPending = true;
+        try
+        {
+            _request = PersonDossierRequest.Parse(new Uri(Navigation.Uri));
+        }
+        catch (FormatException error)
+        {
+            _request = null;
+            _message = error.Message;
+        }
+    }
+
+    /// <inheritdoc />
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!_loadPending) return;
+        _loadPending = false;
+        var version = _version;
+        var request = _request;
+        if (request is null)
+        {
+            _loading = false;
+            if (!_disposed) await InvokeAsync(StateHasChanged);
+            return;
+        }
+        var pending = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+        _pending = pending;
+        try
+        {
+            if (CurrentUser is null)
+            {
+                var login = (await Auth.GetAuthenticationStateAsync()).User.Identity?.Name;
+                CurrentUser = await Employee.GetCurrentWithRolesAsync(Users, login, pending.Token);
+            }
+            if (version != _version) return;
+            if (CurrentUser is not { Id: > 0 })
+            {
+                _message = "Не удалось подтвердить текущего сотрудника.";
+                return;
+            }
+            var entry = await PersonDossierEntryData.ResolveAsync(Persons, Users,
+                request.PersonId, request.EmployeeId, request.ShowMainMenu, pending.Token);
+            if (version != _version) return;
+            _entry = entry;
+            _title = entry.Title;
+        }
+        catch (OperationCanceledException) when (version != _version || _lifetime.IsCancellationRequested) { }
+        catch (SqlException)
+        {
+            if (version == _version) _message = "Не удалось загрузить досье. Подробности ошибки приведены выше.";
+        }
+        finally
+        {
+            if (version == _version)
+            {
+                _loading = false;
+                if (!_disposed) await InvokeAsync(StateHasChanged);
+            }
+            if (_pending == pending) _pending = null;
+            pending.Dispose();
+        }
+    }
+
+    private static string Message(PersonDossierEntryStatus status) => status switch
+    {
+        PersonDossierEntryStatus.PersonNotFound => "Лицо не найдено.",
+        PersonDossierEntryStatus.EmployeeNotFound => "Сотрудник не найден.",
+        PersonDossierEntryStatus.AccessDenied => "Лицо недоступно.",
+        PersonDossierEntryStatus.Conflict => "Параметры id и employeeId относятся к разным людям.",
+        _ => "Не удалось открыть досье."
+    };
+
+    /// <inheritdoc />
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        _pending?.Cancel();
+        _pending?.Dispose();
+        _lifetime.Cancel();
+        _lifetime.Dispose();
+    }
+}
