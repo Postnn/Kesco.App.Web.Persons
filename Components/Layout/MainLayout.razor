@@ -1,5 +1,6 @@
 @inherits LayoutComponentBase
 @using Clayzor.Lib.Web.Controls.Themes
+@inject NavigationManager Navigation
 @using Clayzor.Lib.Web.Controls.Components.Form
 
 <ClayThemeHost />
@@ -18,5 +19,16 @@
 </MudLayout>
 
 @code {
-    private static RenderFragment EntityFormActions => @<ClayFormActions />;
+    private ClayFormHelp CurrentHelp
+    {
+        get
+        {
+            var path = Navigation.ToBaseRelativePath(Navigation.Uri);
+            var dossier = path.StartsWith("Dossier", StringComparison.OrdinalIgnoreCase) ||
+                path.StartsWith("Employee.aspx", StringComparison.OrdinalIgnoreCase);
+            return new(dossier ? "persons/dossier" : "persons/search");
+        }
+    }
+
+    private RenderFragment EntityFormActions => @<ClayFormActions Form="CurrentHelp" />;
 }

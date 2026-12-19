@@ -12,7 +12,7 @@
 
 <PageTitle>@_title</PageTitle>
 <ClayPageHeader Title="@_title" />
-<ClayEntityForm Loading="_loading" LoadingText="Загрузка досье…">
+<ClayEntityForm Loading="_loading" LoadingText="Загрузка досье…" ToolbarVisible="false">
     <ChildContent>
         @if (_message is not null)
         {
@@ -33,6 +33,8 @@
                     }
                 </dl>
             </section>
+            <PersonDossierSections @key="_entry.PersonId" PersonId="_entry.PersonId.Value" PersonType="_entry.CardType!.Value"
+                                   CurrentUser="CurrentUser!" ShowMainMenu="_entry.ShowMainMenu" />
         }
         else if (_entry?.Status == PersonDossierEntryStatus.EmployeeWithoutPerson)
         {

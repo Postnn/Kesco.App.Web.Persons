@@ -1,0 +1,404 @@
+@using System.Net
+@using System.Text.Json
+@using System.Text.RegularExpressions
+@using Clayzor.Lib.DALC
+@using Clayzor.Lib.Entities.Inventory
+@using Clayzor.Lib.Entities.Persons
+@using Clayzor.Lib.Web.Controls.Components.Form
+@using Clayzor.Lib.Web.Controls.Components.Select
+@using Clayzor.Lib.Web.Controls.Services
+@using Kesco.App.Web.Persons.Services
+@using Microsoft.AspNetCore.WebUtilities
+@using Microsoft.Data.SqlClient
+@implements IDisposable
+
+@if (ShowMainMenu)
+{
+    <ClayToolbar>
+        <ClayMenu Icon="@Icons.Material.Filled.Person" ButtonOptions="PersonMenuOptions">
+            <MudMenuItem Disabled="@(!ConfiguredLink("URI_juridical_form").Available)" OnClick="@(() => CreateAsync("URI_juridical_form", "juridical"))"
+                         Title="@ConfiguredLink("URI_juridical_form").Error">Новое юридическое лицо</MudMenuItem>
+            <MudMenuItem Disabled="@(!ConfiguredLink("URI_natural_form").Available)" OnClick="@(() => CreateAsync("URI_natural_form", "natural"))"
+                         Title="@ConfiguredLink("URI_natural_form").Error">Новое физическое лицо</MudMenuItem>
+            <MudMenuItem OnClick="SearchAsync">Поиск лица</MudMenuItem>
+            <MudMenuItem OnClick="PrintAsync">Печать</MudMenuItem>
+        </ClayMenu>
+        @if (_items.Count > 0)
+        {
+            <ClayMenu Icon="@Icons.Material.Filled.Add" ButtonOptions="AddMenuOptions">
+                @foreach (var item in _items)
+                {
+                    var link = MenuLink(item);
+                    <MudMenuItem Disabled="@(!link.Available)" Title="@link.Error"
+                                 OnClick="@(() => OpenChangeAsync(item, link))">@item.Caption</MudMenuItem>
+                }
+            </ClayMenu>
+        }
+        <ClayMenu Icon="@Icons.Material.Filled.ViewList" ButtonOptions="ViewMenuOptions">
+            <MudMenuItem OnClick="ToggleChangesAsync">@(_showChanges ? "✓ " : "")Изменил</MudMenuItem>
+            <MudMenuItem OnClick="@(() => HistoryAsync(1))">@(_dateOld == 1 ? "✓ " : "")Старые реквизиты</MudMenuItem>
+            <MudMenuItem OnClick="@(() => HistoryAsync(2))">@(_dateOld == 2 ? "✓ " : "")Хранить старые реквизиты</MudMenuItem>
+        </ClayMenu>
+    </ClayToolbar>
+}
+@if (_loading)
+{
+    <MudProgressLinear Indeterminate="true" aria-label="Загрузка секций досье" />
+}
+else if (_message is not null)
+{
+    <MudAlert Severity="Severity.Warning">@_message</MudAlert>
+}
+else
+{
+    @foreach (var state in _states)
+    {
+        var definition = state.Data.Definition;
+        <div data-section-id="@definition.Id">
+            <ClayFilterSection Options="new() { Label = definition.Caption }">
+                <Header>
+                    <div class="clay-filter-section__header-command">
+                        <span>@definition.Caption</span>
+                        <span>
+                            <ClayButton Icon="@Icons.Material.Filled.Refresh" Text="Обновить раздел"
+                                        Disabled="state.Loading" OnClick="@(() => RefreshAsync(definition.Id))" />
+                            <ClayButton Icon="@(state.Expanded ? Icons.Material.Filled.ExpandLess : Icons.Material.Filled.ExpandMore)"
+                                        Text="Показать или скрыть раздел" OnClick="@(() => Toggle(definition.Id))" />
+                        </span>
+                    </div>
+                </Header>
+                <ChildContent>
+                    @if (state.Expanded)
+                    {
+                        @if (!state.Available)
+                        {
+                            <MudAlert Severity="Severity.Warning">Раздел недоступен.</MudAlert>
+                        }
+                        else if (state.Error is not null)
+                        {
+                            <MudAlert Severity="Severity.Error">@state.Error</MudAlert>
+                        }
+                        else if (state.Loading)
+                        {
+                            <MudProgressLinear Indeterminate="true" />
+                        }
+                        else if (!KnownViews.Contains(definition.ViewName ?? "DefaultSectionView"))
+                        {
+                            <MudAlert Severity="Severity.Info">Неподдерживаемое представление: @definition.ViewName</MudAlert>
+                        }
+                        else if (state.Data.Rows.Count == 0)
+                        {
+                            <span>Нет данных.</span>
+                        }
+                        else
+                        {
+                            @foreach (var row in state.Data.Rows)
+                            {
+                                <div>
+                                    <MudText Typo="Typo.body2">@row.Caption</MudText>
+                                    <MudText Typo="Typo.body1">@DisplayText(row.Field)</MudText>
+                                    @if (ResourceId(row.Field) is int resourceId)
+                                    {
+                                        <ClayButton Icon="@Icons.Material.Filled.Link" Text="Открыть ресурс"
+                                                    Disabled="_openingResource" OnClick="@(() => OpenResourceAsync(resourceId))" />
+                                    }
+                                    @if (_showChanges && (row.ChangedByName is not null || row.ChangedAt.HasValue))
+                                    {
+                                        <MudText Typo="Typo.body2">Изменил: @row.ChangedByName <ClayLocalTime Value="row.ChangedAt" /></MudText>
+                                    }
+                                </div>
+                            }
+                        }
+                    }
+                </ChildContent>
+            </ClayFilterSection>
+        </div>
+    }
+}
+
+@code {
+    private static readonly ClayToolbarButtonOptions PersonMenuOptions = new() { Text = "Лицо" };
+    private static readonly ClayToolbarButtonOptions AddMenuOptions = new() { Text = "Добавить к лицу" };
+    private static readonly ClayToolbarButtonOptions ViewMenuOptions = new() { Text = "Вид" };
+    private static readonly HashSet<string> KnownViews = new(StringComparer.Ordinal)
+    {
+        "DefaultSectionView", "Info", "ResponsibleEmpls", "Contacts", "Props", "PersonTypes",
+        "LinksEmpls", "Links", "Stores", "CertificateNP"
+    };
+    private readonly CancellationTokenSource _lifetime = new();
+    private readonly List<SectionState> _states = [];
+    private readonly Dictionary<int, CancellationTokenSource> _refreshes = [];
+    private CancellationTokenSource? _pending;
+    private int _dateOld;
+    private bool _showChanges;
+    private bool _loading = true;
+    private string? _message;
+    private int _version;
+    private bool _loadPending;
+    private bool _disposed;
+    private bool _openingResource;
+    private IReadOnlyList<PersonMenuItem> _items = [];
+
+    /// <summary>Код текущего лица.</summary>
+    [Parameter, EditorRequired] public int PersonId { get; set; }
+    /// <summary>Вид лица: 1 — организация, 2 — физическое лицо.</summary>
+    [Parameter, EditorRequired] public int PersonType { get; set; }
+    /// <summary>Текущий сотрудник для фильтрации меню.</summary>
+    [Parameter, EditorRequired] public Employee CurrentUser { get; set; } = null!;
+    /// <summary>Показывать главное меню досье.</summary>
+    [Parameter] public bool ShowMainMenu { get; set; } = true;
+    [Inject(Key = "DS_person")] private DbManager Persons { get; set; } = null!;
+    [Inject] private IConfiguration Config { get; set; } = null!;
+    [Inject] private ClayFormWindowService Windows { get; set; } = null!;
+    [Inject] private ISnackbar Snackbar { get; set; } = null!;
+    [Inject] private NavigationManager Navigation { get; set; } = null!;
+    [Inject] private ClaySelectAdvancedSearchService AdvancedSearch { get; set; } = null!;
+    [Inject] private IJSRuntime JS { get; set; } = null!;
+
+    /// <inheritdoc />
+    protected override void OnParametersSet()
+    {
+        _pending?.Cancel();
+        CancelRefreshes();
+        _version++;
+        _states.Clear();
+        _items = [];
+        _message = null;
+        _loading = true;
+        _loadPending = true;
+    }
+
+    /// <inheritdoc />
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!_loadPending) return;
+        _loadPending = false;
+        await LoadAllAsync(_version);
+        if (!_loadPending && ShowMainMenu && !_disposed)
+        {
+            try
+            {
+                _items = await PersonDossierMenuData.ReadAsync(Persons, PersonId, PersonType, CurrentUser, _lifetime.Token);
+                await InvokeAsync(StateHasChanged);
+            }
+            catch (SqlException) { _items = []; }
+        }
+    }
+
+    private async Task LoadAllAsync(int version)
+    {
+        var pending = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+        _pending = pending;
+        try
+        {
+            var snapshot = await PersonDossierData.ReadAsync(Persons, PersonId, PersonType, _dateOld, null, pending.Token);
+            if (version != _version) return;
+            _states.Clear();
+            _states.AddRange(snapshot.Sections.Select(data => new SectionState(data)
+            {
+                Available = PersonAccessPolicy.CanUseSection(snapshot.Access.Level, snapshot.Access.Verified,
+                    data.Definition.MinLevelChecked, data.Definition.MinLevelNotChecked),
+                Expanded = true
+            }));
+        }
+        catch (OperationCanceledException) when (version != _version || _lifetime.IsCancellationRequested) { }
+        catch (SqlException)
+        {
+            if (version == _version) _message = "Не удалось загрузить секции. Подробности ошибки приведены выше.";
+        }
+        finally
+        {
+            if (version == _version)
+            {
+                _loading = false;
+                if (!_disposed) await InvokeAsync(StateHasChanged);
+            }
+            if (_pending == pending) _pending = null;
+            pending.Dispose();
+        }
+    }
+
+    /// <summary>Перезагружает секции после принятого внешнего изменения.</summary>
+    public async Task ReloadAsync()
+    {
+        _pending?.Cancel();
+        CancelRefreshes();
+        _version++;
+        _states.Clear();
+        _loading = true;
+        await LoadAllAsync(_version);
+    }
+
+    private async Task ChangeHistoryAsync(int value)
+    {
+        if (value is < 0 or > 2 || value == _dateOld) return;
+        _pending?.Cancel();
+        CancelRefreshes();
+        _version++;
+        _dateOld = value;
+        _states.Clear();
+        _loading = true;
+        await LoadAllAsync(_version);
+    }
+
+    private void Toggle(int sectionId)
+    {
+        var state = _states.SingleOrDefault(item => item.Data.Definition.Id == sectionId);
+        if (state is not null) state.Expanded = !state.Expanded;
+    }
+
+    private async Task RefreshAsync(int sectionId)
+    {
+        var state = _states.SingleOrDefault(item => item.Data.Definition.Id == sectionId);
+        if (state is null || state.Loading) return;
+        var version = _version;
+        var request = ++state.RequestVersion;
+        state.Loading = true;
+        state.Error = null;
+        var pending = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+        _refreshes[sectionId] = pending;
+        try
+        {
+            var snapshot = await PersonDossierData.ReadAsync(Persons, PersonId, PersonType, _dateOld, sectionId, pending.Token);
+            if (version != _version || request != state.RequestVersion) return;
+            state.Available = snapshot.Access.Level > PersonAccessLevel.None &&
+                PersonAccessPolicy.CanUseSection(snapshot.Access.Level, snapshot.Access.Verified,
+                    state.Data.Definition.MinLevelChecked, state.Data.Definition.MinLevelNotChecked);
+            state.Data = snapshot.Sections.SingleOrDefault() ?? state.Data with { Rows = [] };
+        }
+        catch (OperationCanceledException) when (version != _version || _lifetime.IsCancellationRequested) { }
+        catch (SqlException)
+        {
+            if (version == _version && request == state.RequestVersion)
+                state.Error = "Не удалось обновить раздел. Подробности ошибки приведены выше.";
+        }
+        finally
+        {
+            if (version == _version && request == state.RequestVersion)
+            {
+                state.Loading = false;
+                if (!_disposed) await InvokeAsync(StateHasChanged);
+            }
+            _refreshes.Remove(sectionId);
+            pending.Dispose();
+        }
+    }
+
+    private void CancelRefreshes()
+    {
+        foreach (var pending in _refreshes.Values) pending.Cancel();
+        _refreshes.Clear();
+    }
+
+    private static int? ResourceId(string? value)
+    {
+        if (value?.Contains("resourceRef", StringComparison.OrdinalIgnoreCase) != true) return null;
+        var match = Regex.Match(value, "data-id\\D+(\\d+)", RegexOptions.IgnoreCase);
+        return match.Success && int.TryParse(match.Groups[1].Value, out var id) && id > 0 ? id : null;
+    }
+
+    private async Task OpenResourceAsync(int id)
+    {
+        if (_openingResource || _disposed) return;
+        if (string.IsNullOrWhiteSpace(Config["URI_resource_form"]))
+        {
+            Snackbar.Add("Не настроен параметр URI_resource_form.", Severity.Error);
+            return;
+        }
+        _openingResource = true;
+        try
+        {
+            var address = QueryHelpers.AddQueryString(Config["URI_resource_form"], "id", id.ToString());
+            if (!await Windows.OpenAsync(address, $"resource-{id}", _lifetime.Token))
+                Snackbar.Add("Не удалось открыть ресурс.", Severity.Error);
+        }
+        finally
+        {
+            _openingResource = false;
+        }
+    }
+
+    private static string DisplayText(string? value) => string.IsNullOrWhiteSpace(value)
+        ? string.Empty
+        : WebUtility.HtmlDecode(Regex.Replace(value, "<.*?>", string.Empty, RegexOptions.Singleline));
+
+    private PersonDossierLink ConfiguredLink(string key) => string.IsNullOrWhiteSpace(Config[key])
+        ? new(null, $"Не настроен параметр {key}.") : new(Config[key], null);
+    private PersonDossierLink MenuLink(PersonMenuItem item) => PersonDossierLinks.Resolve(item, PersonId, PersonType, Config);
+
+    private async Task SearchAsync() => await Windows.OpenAsync(
+        Navigation.ToAbsoluteUri("Search").AbsoluteUri, "persons-search", _lifetime.Token);
+    private async Task PrintAsync() => await JS.InvokeVoidAsync("window.print");
+    private void ToggleChangesAsync() => _showChanges = !_showChanges;
+    private async Task HistoryAsync(int mode) => await ChangeHistoryAsync(_dateOld == mode ? 0 : mode);
+
+    private async Task CreateAsync(string key, string kind)
+    {
+        var link = ConfiguredLink(key);
+        if (!link.Available || _disposed) return;
+        var address = QueryHelpers.AddQueryString(link.Address!, "return", "1");
+        address = QueryHelpers.AddQueryString(address, "returnFormat", "items");
+        await OpenAsync(address, (value, token) => ApplyCreatedAsync(value, token));
+    }
+
+    private async Task OpenChangeAsync(PersonMenuItem item, PersonDossierLink link)
+    {
+        if (!link.Available || _disposed) return;
+        var address = QueryHelpers.AddQueryString(link.Address!, "return", "1");
+        address = QueryHelpers.AddQueryString(address, "returnFormat", "items");
+        await OpenAsync(address, (value, token) => ApplyChangeAsync(value, token));
+    }
+
+    private async Task OpenAsync(string address, Func<JsonElement, CancellationToken, Task<ClaySelectReturnDecision>> apply)
+    {
+        try
+        {
+            await AdvancedSearch.OpenRecoverableAsync(address, true, Guid.NewGuid().ToString("N"),
+                token => Task.FromResult(!_disposed), (_, _) => Task.CompletedTask, apply, _lifetime.Token);
+        }
+        catch (Exception error) when (error is JSException or InvalidOperationException or ArgumentException)
+        {
+            if (!_disposed) Snackbar.Add("Не удалось открыть форму. Проверьте её настройки.", Severity.Error);
+        }
+    }
+
+    private async Task<ClaySelectReturnDecision> ApplyCreatedAsync(JsonElement value, CancellationToken token)
+    {
+        var choices = PersonDialogResult.ParseSelection(value.GetRawText());
+        if (choices.Count != 1 || choices[0].Id <= 0) return ClaySelectReturnDecision.Rejected;
+        var id = choices[0].Id;
+        var address = QueryHelpers.AddQueryString(Navigation.ToAbsoluteUri("Dossier.aspx").AbsoluteUri,
+            "id", id.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        return await Windows.OpenAsync(address, formKey: $"persons-dossier-{id}", cancellationToken: token)
+            ? ClaySelectReturnDecision.Accepted : ClaySelectReturnDecision.Rejected;
+    }
+
+    private async Task<ClaySelectReturnDecision> ApplyChangeAsync(JsonElement value, CancellationToken token)
+    {
+        if (_disposed || token.IsCancellationRequested) return ClaySelectReturnDecision.Stale;
+        if (PersonDialogResult.ParseSelection(value.GetRawText()).Count == 0) return ClaySelectReturnDecision.Rejected;
+        await ReloadAsync();
+        return ClaySelectReturnDecision.Accepted;
+    }
+
+    private sealed class SectionState(PersonDossierSectionData data)
+    {
+        public PersonDossierSectionData Data { get; set; } = data;
+        public bool Available { get; set; }
+        public bool Expanded { get; set; }
+        public bool Loading { get; set; }
+        public string? Error { get; set; }
+        public int RequestVersion { get; set; }
+    }
+
+    /// <inheritdoc />
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        _pending?.Cancel();
+        CancelRefreshes();
+        _lifetime.Cancel();
+        _lifetime.Dispose();
+    }
+}
