@@ -34,7 +34,8 @@
                 </dl>
             </section>
             <PersonDossierSections @key="_entry.PersonId" PersonId="_entry.PersonId.Value" PersonType="_entry.CardType!.Value"
-                                   CurrentUser="CurrentUser!" ShowMainMenu="_entry.ShowMainMenu" />
+                                   CurrentUser="CurrentUser!" ShowMainMenu="_entry.ShowMainMenu" TerritoryId="_entry.TerritoryId"
+                                   Unavailable="HandleUnavailable" />
         }
         else if (_entry?.Status == PersonDossierEntryStatus.EmployeeWithoutPerson)
         {
@@ -77,6 +78,7 @@
         _title = "Досье лица";
         _loading = true;
         _loadPending = true;
+        CurrentUser = null;
         try
         {
             _request = PersonDossierRequest.Parse(new Uri(Navigation.Uri));
@@ -137,6 +139,15 @@
             if (_pending == pending) _pending = null;
             pending.Dispose();
         }
+    }
+
+    private void HandleUnavailable(string message)
+    {
+        _pending?.Cancel();
+        _entry = null;
+        _message = message;
+        _title = message;
+        _loading = false;
     }
 
     private static string Message(PersonDossierEntryStatus status) => status switch

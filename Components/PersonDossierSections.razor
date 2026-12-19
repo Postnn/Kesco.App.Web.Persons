@@ -41,6 +41,10 @@
         </ClayMenu>
     </ClayToolbar>
 }
+@if (_menuError is not null)
+{
+    <MudAlert Severity="Severity.Warning">@_menuError</MudAlert>
+}
 @if (_loading)
 {
     <MudProgressLinear Indeterminate="true" aria-label="Загрузка секций досье" />
@@ -54,6 +58,7 @@ else
     @foreach (var state in _states)
     {
         var definition = state.Data.Definition;
+        if (state.Data.Rows.Count == 0 && definition.ViewName is "Info" or "Props") continue;
         <div data-section-id="@definition.Id">
             <ClayFilterSection Options="new() { Label = definition.Caption }">
                 <Header>
@@ -89,6 +94,64 @@ else
                         else if (state.Data.Rows.Count == 0)
                         {
                             <span>Нет данных.</span>
+                        }
+                        else if (definition.ViewName == "Info")
+                        {
+                            var first = true;
+                            @foreach (var row in state.Data.Rows)
+                            {
+                                <div>
+                                    @if (first)
+                                    {
+                                        <MudText Typo="Typo.subtitle1">@DisplayText(row.Field)</MudText>
+                                    }
+                                    else
+                                    {
+                                        @if (!string.IsNullOrWhiteSpace(row.Caption))
+                                        {
+                                            <MudText Typo="Typo.body2">@LocalizedInfoCaption(row):</MudText>
+                                        }
+                                        <MudText Typo="Typo.body1">@DisplayText(row.Field)</MudText>
+                                    }
+                                    @if (first && _showChanges && (row.ChangedByName is not null || row.ChangedAt.HasValue))
+                                    {
+                                        <MudText Typo="Typo.body2">Изменил: @row.ChangedByName <ClayLocalTime Value="row.ChangedAt" /></MudText>
+                                    }
+                                </div>
+                                first = false;
+                            }
+                        }
+                        else if (definition.ViewName == "Props")
+                        {
+                            var firstGroup = true;
+                            @foreach (var group in state.Data.Rows.GroupBy(row => row.Sprt).OrderBy(group => group.Key))
+                            {
+                                if (!firstGroup) { <hr /> }
+                                @foreach (var row in group)
+                                {
+                                    <div>
+                                        @if (row.Caption == "Дата@")
+                                        {
+                                            <ClayButton Icon="@Icons.Material.Filled.Edit" Text="Изменить выбранную версию"
+                                                        Disabled="!state.Available" OnClick="@(() => EditPropsAsync(definition, row))" />
+                                            <MudText Typo="Typo.body1"><i>@CardDate(row.Field)</i></MudText>
+                                            @if (_showChanges && (row.ChangedByName is not null || row.ChangedAt.HasValue))
+                                            {
+                                                <MudText Typo="Typo.body2">Изменил: @row.ChangedByName <ClayLocalTime Value="row.ChangedAt" /></MudText>
+                                            }
+                                        }
+                                        else
+                                        {
+                                            @if (!string.IsNullOrWhiteSpace(row.Caption))
+                                            {
+                                                <MudText Typo="Typo.body2">@row.Caption:</MudText>
+                                            }
+                                            <MudText Typo="Typo.body1">@DisplayText(row.Field)</MudText>
+                                        }
+                                    </div>
+                                }
+                                firstGroup = false;
+                            }
                         }
                         else
                         {
@@ -133,6 +196,7 @@ else
     private bool _showChanges;
     private bool _loading = true;
     private string? _message;
+    private string? _menuError;
     private int _version;
     private bool _loadPending;
     private bool _disposed;
@@ -145,8 +209,12 @@ else
     [Parameter, EditorRequired] public int PersonType { get; set; }
     /// <summary>Текущий сотрудник для фильтрации меню.</summary>
     [Parameter, EditorRequired] public Employee CurrentUser { get; set; } = null!;
+    /// <summary>Страна регистрации для локализации подписей.</summary>
+    [Parameter] public int? TerritoryId { get; set; }
     /// <summary>Показывать главное меню досье.</summary>
     [Parameter] public bool ShowMainMenu { get; set; } = true;
+    /// <summary>Подтверждённая потеря лица или доступа требует очистки всего досье.</summary>
+    [Parameter] public EventCallback<string> Unavailable { get; set; }
     [Inject(Key = "DS_person")] private DbManager Persons { get; set; } = null!;
     [Inject] private IConfiguration Config { get; set; } = null!;
     [Inject] private ClayFormWindowService Windows { get; set; } = null!;
@@ -154,6 +222,8 @@ else
     [Inject] private NavigationManager Navigation { get; set; } = null!;
     [Inject] private ClaySelectAdvancedSearchService AdvancedSearch { get; set; } = null!;
     [Inject] private IJSRuntime JS { get; set; } = null!;
+    [Inject] private AuthenticationStateProvider Auth { get; set; } = null!;
+    [Inject(Key = "DS_user")] private DbManager Users { get; set; } = null!;
 
     /// <inheritdoc />
     protected override void OnParametersSet()
@@ -164,6 +234,7 @@ else
         _states.Clear();
         _items = [];
         _message = null;
+        _menuError = null;
         _loading = true;
         _loadPending = true;
     }
@@ -174,14 +245,23 @@ else
         if (!_loadPending) return;
         _loadPending = false;
         await LoadAllAsync(_version);
-        if (!_loadPending && ShowMainMenu && !_disposed)
+        await LoadMenuAsync(_version);
+    }
+
+    private async Task LoadMenuAsync(int version)
+    {
+        if (!ShowMainMenu || _disposed) return;
+        try
         {
-            try
-            {
-                _items = await PersonDossierMenuData.ReadAsync(Persons, PersonId, PersonType, CurrentUser, _lifetime.Token);
-                await InvokeAsync(StateHasChanged);
-            }
-            catch (SqlException) { _items = []; }
+            var items = await PersonDossierMenuData.ReadAsync(Persons, PersonId, PersonType, CurrentUser, _lifetime.Token);
+            if (version != _version) return;
+            _items = items;
+            _menuError = null;
+            await InvokeAsync(StateHasChanged);
+        }
+        catch (SqlException)
+        {
+            if (version == _version) _menuError = "Не удалось загрузить меню. Подробности ошибки приведены выше.";
         }
     }
 
@@ -201,7 +281,7 @@ else
                 Expanded = true
             }));
         }
-        catch (OperationCanceledException) when (version != _version || _lifetime.IsCancellationRequested) { }
+        catch (OperationCanceledException) when (version != _version || _lifetime.IsCancellationRequested || pending.IsCancellationRequested) { }
         catch (SqlException)
         {
             if (version == _version) _message = "Не удалось загрузить секции. Подробности ошибки приведены выше.";
@@ -225,8 +305,10 @@ else
         CancelRefreshes();
         _version++;
         _states.Clear();
+        _message = null;
         _loading = true;
         await LoadAllAsync(_version);
+        await LoadMenuAsync(_version);
     }
 
     private async Task ChangeHistoryAsync(int value)
@@ -237,8 +319,10 @@ else
         _version++;
         _dateOld = value;
         _states.Clear();
+        _message = null;
         _loading = true;
         await LoadAllAsync(_version);
+        await LoadMenuAsync(_version);
     }
 
     private void Toggle(int sectionId)
@@ -261,12 +345,18 @@ else
         {
             var snapshot = await PersonDossierData.ReadAsync(Persons, PersonId, PersonType, _dateOld, sectionId, pending.Token);
             if (version != _version || request != state.RequestVersion) return;
-            state.Available = snapshot.Access.Level > PersonAccessLevel.None &&
-                PersonAccessPolicy.CanUseSection(snapshot.Access.Level, snapshot.Access.Verified,
-                    state.Data.Definition.MinLevelChecked, state.Data.Definition.MinLevelNotChecked);
-            state.Data = snapshot.Sections.SingleOrDefault() ?? state.Data with { Rows = [] };
+            if (!snapshot.Found || snapshot.Access.Level == PersonAccessLevel.None)
+            {
+                await Unavailable.InvokeAsync(snapshot.Found ? "Лицо недоступно." : "Лицо не найдено.");
+                return;
+            }
+            var next = snapshot.Sections.SingleOrDefault();
+            state.Available = next is not null && PersonAccessPolicy.CanUseSection(snapshot.Access.Level,
+                snapshot.Access.Verified, next.Definition.MinLevelChecked, next.Definition.MinLevelNotChecked);
+            state.Data = next is null ? state.Data with { Rows = [] } :
+                state.Available ? next : next with { Rows = [] };
         }
-        catch (OperationCanceledException) when (version != _version || _lifetime.IsCancellationRequested) { }
+        catch (OperationCanceledException) when (version != _version || _lifetime.IsCancellationRequested || pending.IsCancellationRequested) { }
         catch (SqlException)
         {
             if (version == _version && request == state.RequestVersion)
@@ -279,7 +369,8 @@ else
                 state.Loading = false;
                 if (!_disposed) await InvokeAsync(StateHasChanged);
             }
-            _refreshes.Remove(sectionId);
+            if (_refreshes.TryGetValue(sectionId, out var current) && ReferenceEquals(current, pending))
+                _refreshes.Remove(sectionId);
             pending.Dispose();
         }
     }
@@ -322,6 +413,58 @@ else
         ? string.Empty
         : WebUtility.HtmlDecode(Regex.Replace(value, "<.*?>", string.Empty, RegexOptions.Singleline));
 
+    private string LocalizedInfoCaption(PersonDossierContextRow row)
+    {
+        var caption = DisplayText(row.Caption).Trim().TrimEnd(':');
+        var russian = CurrentUser.PrefersRussian;
+        return caption.ToUpperInvariant() switch
+        {
+            "ОГРН" => TerritoryId == (int)Территории.Российская_Федерация ? "ОГРН" : "ГРН",
+            "СТРАНА РЕГИСТРАЦИИ" => russian ? "Страна регистрации" : "Registration country",
+            "ИНН" => "ИНН",
+            "ОКПО" => "ОКПО",
+            "БИК" => "БИК",
+            "КОРСЧЕТ" => russian ? "Корреспондентский счёт" : "Correspondent account",
+            "БИКРКЦ" => "БИК РКЦ",
+            "БИЗНЕС ПРОЕКТ" => russian ? "Бизнес-проект" : "Business project",
+            "ПРИМЕЧАНИЕ" => russian ? "Примечание" : "Comment",
+            "ДАТА НАЧАЛА" => russian ? "Дата начала" : "Valid from",
+            "ДАТА КОНЦА" => russian ? "Дата конца" : "Valid to",
+            "ГОСУДАРСТВЕННАЯ ОРГАНИЗАЦИЯ" => russian ? "Государственная организация" : "State organization",
+            _ => caption
+        };
+    }
+
+    private static string CardDate(string value)
+    {
+        var parts = value.Split('#');
+        if (parts.Length != 2 ||
+            !DateTime.TryParse(parts[0], System.Globalization.CultureInfo.InvariantCulture, out var from) ||
+            !DateTime.TryParse(parts[1], System.Globalization.CultureInfo.InvariantCulture, out var to))
+            return value;
+        if (from.Year <= 1980 && to.Year <= 1980) return "Не действует";
+        if (from.Year <= 1980 && to.Year >= 2050) return "Действует";
+        if (from.Year <= 1980) return $"До {to.AddDays(-1):dd.MM.yyyy}";
+        if (to.Year >= 2050) return $"С {from:dd.MM.yyyy}";
+        return $"С {from:dd.MM.yyyy} До {to.AddDays(-1):dd.MM.yyyy}";
+    }
+
+    private async Task EditPropsAsync(PersonDossierSection definition, PersonDossierContextRow row)
+    {
+        var link = PersonDossierLinks.Resolve(definition.EditForm ?? definition.FormUrl,
+            definition.UrlParameters, definition.Id, PersonId, PersonType, Config);
+        if (!link.Available)
+        {
+            Snackbar.Add(link.Error ?? "Редактор не настроен.", Severity.Error);
+            return;
+        }
+        var address = QueryHelpers.AddQueryString(link.Address!, "id", row.Id.ToString());
+        address = QueryHelpers.AddQueryString(address, "sectionId", definition.Id.ToString());
+        address = QueryHelpers.AddQueryString(address, "return", "1");
+        address = QueryHelpers.AddQueryString(address, "returnFormat", "items");
+        await OpenAsync(address, ApplyChangeAsync);
+    }
+
     private PersonDossierLink ConfiguredLink(string key) => string.IsNullOrWhiteSpace(Config[key])
         ? new(null, $"Не настроен параметр {key}.") : new(Config[key], null);
     private PersonDossierLink MenuLink(PersonMenuItem item) => PersonDossierLinks.Resolve(item, PersonId, PersonType, Config);
@@ -329,7 +472,11 @@ else
     private async Task SearchAsync() => await Windows.OpenAsync(
         Navigation.ToAbsoluteUri("Search").AbsoluteUri, "persons-search", _lifetime.Token);
     private async Task PrintAsync() => await JS.InvokeVoidAsync("window.print");
-    private void ToggleChangesAsync() => _showChanges = !_showChanges;
+    private async Task ToggleChangesAsync()
+    {
+        _showChanges = !_showChanges;
+        await InvokeAsync(StateHasChanged);
+    }
     private async Task HistoryAsync(int mode) => await ChangeHistoryAsync(_dateOld == mode ? 0 : mode);
 
     private async Task CreateAsync(string key, string kind)
@@ -344,13 +491,26 @@ else
     private async Task OpenChangeAsync(PersonMenuItem item, PersonDossierLink link)
     {
         if (!link.Available || _disposed) return;
+        if (!await RefreshCurrentUserAsync() || !PersonDossierMenuData.Allows(item, CurrentUser, PersonId))
+        {
+            Snackbar.Add("Недостаточно прав для выполнения команды.", Severity.Error);
+            return;
+        }
         var address = QueryHelpers.AddQueryString(link.Address!, "return", "1");
         address = QueryHelpers.AddQueryString(address, "returnFormat", "items");
         await OpenAsync(address, (value, token) => ApplyChangeAsync(value, token));
     }
 
+    private async Task<bool> RefreshCurrentUserAsync()
+    {
+        var login = (await Auth.GetAuthenticationStateAsync()).User.Identity?.Name;
+        CurrentUser = await Employee.GetCurrentWithRolesAsync(Users, login, _lifetime.Token);
+        return CurrentUser is { Id: > 0 };
+    }
+
     private async Task OpenAsync(string address, Func<JsonElement, CancellationToken, Task<ClaySelectReturnDecision>> apply)
     {
+        address = Navigation.ToAbsoluteUri(address).AbsoluteUri;
         try
         {
             await AdvancedSearch.OpenRecoverableAsync(address, true, Guid.NewGuid().ToString("N"),
