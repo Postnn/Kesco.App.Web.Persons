@@ -14,6 +14,10 @@
                 {
                     <span>Загрузка…</span>
                 }
+                else if (_loadFailed)
+                {
+                    <span>Не удалось загрузить сведения. Повторите наведение или фокус.</span>
+                }
                 else if (_info is null)
                 {
                     <span>Сведения недоступны</span>
@@ -21,9 +25,9 @@
                 else
                 {
                     <div><strong>@_info.Name</strong></div>
-                    @if (_info.HasLogotypes)
+                    @if (_info.HasLogotypes && !_logoUnavailable)
                     {
-                        <img src="@LogoUrl" alt="Логотип" style="max-width:96px;max-height:96px" />
+                        <img src="@LogoUrl" alt="Логотип" style="max-width:96px;max-height:96px" @onerror="HideLogo" />
                     }
                     @if (!string.IsNullOrWhiteSpace(_info.EmployeeName))
                     {
@@ -33,14 +37,14 @@
                     {
                         <div>Последний проход: @_info.LastPassageReader, @_info.LastPassageAt.Value.ToString("dd.MM.yyyy HH:mm")</div>
                     }
+                    @if (_info.Contacts.Count == 0)
+                    {
+                        <div>Контакты отсутствуют.</div>
+                    }
                     @foreach (var contact in _info.Contacts)
                     {
-                        <div>
+                        <div class="@(contact.InDictionary ? null : "mud-text-secondary")">
                             <strong>@contact.Type</strong>: @contact.Text
-                            @if (!string.IsNullOrWhiteSpace(contact.PhoneNumber))
-                            {
-                                <text> (@contact.PhoneNumber)</text>
-                            }
                             @if (!string.IsNullOrWhiteSpace(contact.Note))
                             {
                                 <small> — @contact.Note</small>
@@ -60,6 +64,8 @@
     private long _version;
     private bool _loading;
     private bool _loaded;
+    private bool _loadFailed;
+    private bool _logoUnavailable;
 
     [Inject(Key = "DS_user")] private DbManager UsersDb { get; set; } = null!;
 
@@ -70,6 +76,7 @@
     [Parameter] public RenderFragment? ChildContent { get; set; }
 
     private string LogoUrl => Navigation.ToAbsoluteUri($"PersonLogo/{PersonId}").AbsoluteUri;
+    private void HideLogo() => _logoUnavailable = true;
 
     /// <inheritdoc />
     protected override void OnParametersSet()
@@ -81,6 +88,8 @@
         _info = null;
         _loading = false;
         _loaded = false;
+        _loadFailed = false;
+        _logoUnavailable = false;
     }
 
     private async Task LoadAsync()
@@ -91,6 +100,8 @@
         _pending?.Dispose();
         _pending = new();
         _loading = true;
+        _loadFailed = false;
+        _logoUnavailable = false;
         try
         {
             var info = await PersonInfoData.ReadAsync(PersonsDb, UsersDb, PersonId, _pending.Token);
@@ -101,7 +112,11 @@
         catch (OperationCanceledException) when (_pending.IsCancellationRequested) { }
         catch (SqlException)
         {
-            if (version == _version) _loaded = true;
+            if (version == _version)
+            {
+                _loadFailed = true;
+                _loaded = false;
+            }
         }
         finally
         {

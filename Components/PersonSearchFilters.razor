@@ -314,6 +314,7 @@ else
     {
         if (_disposed || !UsersEnabled || token.IsCancellationRequested)
             return Task.FromResult(ClaySelectReturnDecision.Stale);
+        if (value.ValueKind != JsonValueKind.Array) return Task.FromResult(ClaySelectReturnDecision.Rejected);
         var choices = PersonDialogResult.ParseSelection(value.GetRawText());
         if (value.GetArrayLength() > 0 && choices.Count == 0)
             return Task.FromResult(ClaySelectReturnDecision.Rejected);
@@ -358,6 +359,7 @@ else
     {
         if (_disposed || !ThemesEnabled || token.IsCancellationRequested)
             return Task.FromResult(ClaySelectReturnDecision.Stale);
+        if (value.ValueKind != JsonValueKind.Array) return Task.FromResult(ClaySelectReturnDecision.Rejected);
         var choices = PersonDialogResult.ParseSelection(value.GetRawText());
         if (value.GetArrayLength() > 0 && choices.Count == 0)
             return Task.FromResult(ClaySelectReturnDecision.Rejected);

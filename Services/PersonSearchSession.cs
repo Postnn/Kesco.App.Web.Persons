@@ -32,6 +32,12 @@ public sealed class PersonSearchSession : IDisposable
     /// <summary>Сортировка по убыванию.</summary>
     public bool SortDescending { get; private set; }
 
+    /// <summary>Вторая видимая колонка сортировки.</summary>
+    public PersonSearchSortField? SecondarySortField { get; private set; }
+
+    /// <summary>Направление второй колонки сортировки.</summary>
+    public bool SecondarySortDescending { get; private set; }
+
     /// <summary>Поиск был явно запущен либо задан непустым текстом при входе.</summary>
     public bool HasQuery { get; private set; }
 
@@ -80,9 +86,14 @@ public sealed class PersonSearchSession : IDisposable
         if (!HasQuery) return Task.CompletedTask;
         PageNumber = query.PageNumber;
         PageSize = query.PageSize;
-        var sort = query.SortColumns.FirstOrDefault();
-        SortField = sort?.Column == "INN" ? PersonSearchSortField.Inn : PersonSearchSortField.Nickname;
+        var sorts = query.SortColumns.Where(column => SortFieldFor(column.Column).HasValue).Take(2).ToArray();
+        var sort = sorts.FirstOrDefault();
+        SortField = SortFieldFor(sort?.Column) ?? PersonSearchSortField.Nickname;
         SortDescending = sort?.Desc == true;
+        var secondary = sorts.Skip(1).FirstOrDefault();
+        SecondarySortField = SortFieldFor(secondary?.Column);
+        if (SecondarySortField == SortField) SecondarySortField = null;
+        SecondarySortDescending = secondary?.Desc == true;
         return SearchAsync(read, cancellationToken);
     }
 
@@ -111,7 +122,8 @@ public sealed class PersonSearchSession : IDisposable
         var pending = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         _pending = pending;
         var query = Query;
-        var request = new PersonSearchPageRequest(PageNumber, PageSize, SortField, SortDescending);
+        var request = new PersonSearchPageRequest(PageNumber, PageSize, SortField, SortDescending,
+            SecondarySortField, SecondarySortDescending);
         HasQuery = true;
         Loading = true;
         Failed = false;
@@ -139,6 +151,13 @@ public sealed class PersonSearchSession : IDisposable
             pending.Dispose();
         }
     }
+
+    private static PersonSearchSortField? SortFieldFor(string? column) => column switch
+    {
+        "INN" => PersonSearchSortField.Inn,
+        "Nickname" or "Nickname, ID" or "Name" => PersonSearchSortField.Nickname,
+        _ => null
+    };
 
     private void CancelPending()
     {
