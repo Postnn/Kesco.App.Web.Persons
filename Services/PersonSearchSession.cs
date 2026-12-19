@@ -8,6 +8,7 @@ namespace Kesco.App.Web.Persons.Services;
 public sealed class PersonSearchSession : IDisposable
 {
     private CancellationTokenSource? _pending;
+    private PersonSearchQuery? _executedQuery;
     private long _version;
     private bool _disposed;
 
@@ -48,7 +49,11 @@ public sealed class PersonSearchSession : IDisposable
     public bool Failed { get; private set; }
 
     /// <summary>Задаёт исходные условия без обращения к БД.</summary>
-    public void Initialize(PersonSearchQuery query) => Query = query;
+    public void Initialize(PersonSearchQuery query)
+    {
+        Query = query;
+        _executedQuery = null;
+    }
 
     /// <summary>Меняет текст без выполнения поиска и отменяет неактуальное чтение.</summary>
     public void EditSearch(string? text)
@@ -94,7 +99,7 @@ public sealed class PersonSearchSession : IDisposable
         SecondarySortField = SortFieldFor(secondary?.Column);
         if (SecondarySortField == SortField) SecondarySortField = null;
         SecondarySortDescending = secondary?.Desc == true;
-        return SearchAsync(read, cancellationToken);
+        return SearchAsync(read, cancellationToken, useExecutedQuery: true);
     }
 
     /// <summary>Изменяет условия фильтра и отменяет поиск прежнего поколения.</summary>
@@ -114,14 +119,14 @@ public sealed class PersonSearchSession : IDisposable
     }
 
     private async Task SearchAsync(Func<PersonSearchQuery, PersonSearchPageRequest, CancellationToken, Task<PersonSearchDataResult>> read,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, bool useExecutedQuery = false)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         CancelPending();
         var version = _version;
         var pending = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         _pending = pending;
-        var query = Query;
+        var query = useExecutedQuery ? _executedQuery ?? Query : Query;
         var request = new PersonSearchPageRequest(PageNumber, PageSize, SortField, SortDescending,
             SecondarySortField, SecondarySortDescending);
         HasQuery = true;
@@ -135,6 +140,7 @@ public sealed class PersonSearchSession : IDisposable
             if (_disposed || version != _version || pending.IsCancellationRequested) return;
             Rows = result.Rows;
             TotalCount = result.TotalCount;
+            _executedQuery = query;
         }
         catch (OperationCanceledException) when (pending.IsCancellationRequested) { }
         catch (SqlException) when (!_disposed && version == _version)
