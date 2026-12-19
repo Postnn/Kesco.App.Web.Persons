@@ -30,14 +30,14 @@
                 {
                     var link = MenuLink(item);
                     <MudMenuItem Disabled="@(!link.Available)" Title="@link.Error"
-                                 OnClick="@(() => OpenChangeAsync(item, link))">@item.Caption</MudMenuItem>
+                                 OnClick="@(() => OpenChangeAsync(item, link))">@Caption(item.CaptionKey, item.Caption)</MudMenuItem>
                 }
             </ClayMenu>
         }
         <ClayMenu Icon="@Icons.Material.Filled.ViewList" ButtonOptions="ViewMenuOptions">
             <MudMenuItem OnClick="ToggleChangesAsync">@(_showChanges ? "✓ " : "")Изменил</MudMenuItem>
-            <MudMenuItem OnClick="@(() => HistoryAsync(1))">@(_dateOld == 1 ? "✓ " : "")Старые реквизиты</MudMenuItem>
-            <MudMenuItem OnClick="@(() => HistoryAsync(2))">@(_dateOld == 2 ? "✓ " : "")Хранить старые реквизиты</MudMenuItem>
+            <MudMenuItem OnClick="@(() => HistoryAsync(1))">@(_dateOld == 1 ? "✓ " : "")Показать недействующие реквизиты</MudMenuItem>
+            <MudMenuItem OnClick="@(() => HistoryAsync(2))">@(_dateOld == 2 ? "✓ " : "")Показать недействующие реквизиты, склады и счета</MudMenuItem>
         </ClayMenu>
     </ClayToolbar>
 }
@@ -58,12 +58,13 @@ else
     @foreach (var state in _states)
     {
         var definition = state.Data.Definition;
+        var caption = Caption(definition.CaptionKey, definition.Caption);
         if (state.Data.Rows.Count == 0 && definition.ViewName is "Info" or "Props") continue;
         <div data-section-id="@definition.Id">
-            <ClayFilterSection Options="new() { Label = definition.Caption }">
+            <ClayFilterSection Options="new() { Label = caption }">
                 <Header>
                     <div class="clay-filter-section__header-command">
-                        <span>@definition.Caption</span>
+                        <span>@caption</span>
                         <span>
                             <ClayButton Icon="@Icons.Material.Filled.Refresh" Text="Обновить раздел"
                                         Disabled="state.Loading" OnClick="@(() => RefreshAsync(definition.Id))" />
@@ -189,11 +190,18 @@ else
         "LinksEmpls", "Links", "Stores", "CertificateNP"
     };
     private readonly CancellationTokenSource _lifetime = new();
+    private readonly SemaphoreSlim _settingsGate = new(1, 1);
     private readonly List<SectionState> _states = [];
+    private readonly HashSet<int> _expanded = [];
     private readonly Dictionary<int, CancellationTokenSource> _refreshes = [];
     private CancellationTokenSource? _pending;
     private int _dateOld;
     private bool _showChanges;
+    private PersonEditorPreferences? _preferencesSource;
+    private bool _preferencesInitialized;
+    private bool _useSavedExpansion;
+    private PersonEditorPreferences _settingsBaseline = PersonEditorPreferences.Default;
+    private int _settingsVersion;
     private bool _loading = true;
     private string? _message;
     private string? _menuError;
@@ -213,6 +221,10 @@ else
     [Parameter] public int? TerritoryId { get; set; }
     /// <summary>Показывать главное меню досье.</summary>
     [Parameter] public bool ShowMainMenu { get; set; } = true;
+    /// <summary>Личные настройки досье, загруженные до чтения контекста.</summary>
+    [Parameter] public PersonEditorPreferences? Preferences { get; set; }
+    /// <summary>Код клиентского контекста личных настроек.</summary>
+    [Parameter] public int Clid { get; set; }
     /// <summary>Подтверждённая потеря лица или доступа требует очистки всего досье.</summary>
     [Parameter] public EventCallback<string> Unavailable { get; set; }
     [Inject(Key = "DS_person")] private DbManager Persons { get; set; } = null!;
@@ -228,6 +240,7 @@ else
     /// <inheritdoc />
     protected override void OnParametersSet()
     {
+        if (!_preferencesInitialized || !ReferenceEquals(_preferencesSource, Preferences)) RestorePreferences(Preferences);
         _pending?.Cancel();
         CancelRefreshes();
         _version++;
@@ -246,6 +259,29 @@ else
         _loadPending = false;
         await LoadAllAsync(_version);
         await LoadMenuAsync(_version);
+    }
+
+    private void RestorePreferences(PersonEditorPreferences? preferences)
+    {
+        _preferencesInitialized = true;
+        _preferencesSource = preferences;
+        _useSavedExpansion = preferences is not null;
+        var restored = preferences ?? PersonEditorPreferences.Default;
+        restored.Validate();
+        _dateOld = restored.DateOld;
+        _showChanges = restored.ShowChanged;
+        _settingsBaseline = restored;
+        _settingsVersion++;
+        _expanded.Clear();
+        var sections = PersonType == 2 ? restored.SectionsN : restored.SectionsJ;
+        if (string.IsNullOrWhiteSpace(sections)) return;
+        foreach (var value in sections.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (!int.TryParse(value, System.Globalization.NumberStyles.None,
+                    System.Globalization.CultureInfo.InvariantCulture, out var id) || id <= 0)
+                throw new FormatException("Неверная настройка раскрытых секций досье.");
+            _expanded.Add(id);
+        }
     }
 
     private async Task LoadMenuAsync(int version)
@@ -278,7 +314,7 @@ else
             {
                 Available = PersonAccessPolicy.CanUseSection(snapshot.Access.Level, snapshot.Access.Verified,
                     data.Definition.MinLevelChecked, data.Definition.MinLevelNotChecked),
-                Expanded = true
+                Expanded = !_useSavedExpansion || _expanded.Contains(data.Definition.Id)
             }));
         }
         catch (OperationCanceledException) when (version != _version || _lifetime.IsCancellationRequested || pending.IsCancellationRequested) { }
@@ -318,17 +354,64 @@ else
         CancelRefreshes();
         _version++;
         _dateOld = value;
+        var settingsVersion = ++_settingsVersion;
         _states.Clear();
         _message = null;
         _loading = true;
         await LoadAllAsync(_version);
         await LoadMenuAsync(_version);
+        await SavePreferencesAsync(settingsVersion);
     }
 
-    private void Toggle(int sectionId)
+    private async Task Toggle(int sectionId)
     {
         var state = _states.SingleOrDefault(item => item.Data.Definition.Id == sectionId);
-        if (state is not null) state.Expanded = !state.Expanded;
+        if (state is null) return;
+        state.Expanded = !state.Expanded;
+        if (state.Expanded) _expanded.Add(sectionId);
+        else _expanded.Remove(sectionId);
+        await SavePreferencesAsync(++_settingsVersion);
+    }
+
+    private async Task SavePreferencesAsync(int version)
+    {
+        var source = Preferences;
+        if (source is null) return;
+        var entered = false;
+        try
+        {
+            await _settingsGate.WaitAsync(_lifetime.Token);
+            entered = true;
+            if (_disposed || version != _settingsVersion || !ReferenceEquals(source, _preferencesSource)) return;
+            var current = source with
+            {
+                DateOld = (byte)_dateOld,
+                ShowChanged = _showChanges,
+                SectionsJ = PersonType == 1 ? string.Join(',', _expanded.OrderBy(id => id)) : source.SectionsJ,
+                SectionsN = PersonType == 2 ? string.Join(',', _expanded.OrderBy(id => id)) : source.SectionsN
+            };
+            var result = await PersonSettingsData.SaveAsync(Users, Clid, _settingsBaseline, current, _lifetime.Token);
+            if (!ReferenceEquals(source, _preferencesSource)) return;
+            foreach (var name in result.Saved)
+            {
+                _settingsBaseline = name switch
+                {
+                    "PersonPageSize" => _settingsBaseline with { PageSize = current.PageSize },
+                    "PersonDateOld" => _settingsBaseline with { DateOld = current.DateOld },
+                    "PersonChange" => _settingsBaseline with { ShowChanged = current.ShowChanged },
+                    "PersonDSectionsJ" => _settingsBaseline with { SectionsJ = current.SectionsJ },
+                    "PersonDSectionsN" => _settingsBaseline with { SectionsN = current.SectionsN },
+                    _ => _settingsBaseline
+                };
+            }
+            if (!result.Success && !_disposed)
+                Snackbar.Add($"Не удалось сохранить настройку {result.FailedName}. Подробности ошибки приведены выше.", Severity.Warning);
+        }
+        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
+        finally
+        {
+            if (entered) _settingsGate.Release();
+        }
     }
 
     private async Task RefreshAsync(int sectionId)
@@ -413,6 +496,9 @@ else
         ? string.Empty
         : WebUtility.HtmlDecode(Regex.Replace(value, "<.*?>", string.Empty, RegexOptions.Singleline));
 
+    private string Caption(string? key, string fallback) =>
+        PersonDossierCaptions.Get(key, fallback, CurrentUser?.Language);
+
     private string LocalizedInfoCaption(PersonDossierContextRow row)
     {
         var caption = DisplayText(row.Caption).Trim().TrimEnd(':');
@@ -476,6 +562,7 @@ else
     {
         _showChanges = !_showChanges;
         await InvokeAsync(StateHasChanged);
+        await SavePreferencesAsync(++_settingsVersion);
     }
     private async Task HistoryAsync(int mode) => await ChangeHistoryAsync(_dateOld == mode ? 0 : mode);
 
@@ -529,6 +616,7 @@ else
         var id = choices[0].Id;
         var address = QueryHelpers.AddQueryString(Navigation.ToAbsoluteUri("Dossier.aspx").AbsoluteUri,
             "id", id.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        address = QueryHelpers.AddQueryString(address, "clid", Clid.ToString(System.Globalization.CultureInfo.InvariantCulture));
         return await Windows.OpenAsync(address, formKey: $"persons-dossier-{id}", cancellationToken: token)
             ? ClaySelectReturnDecision.Accepted : ClaySelectReturnDecision.Rejected;
     }

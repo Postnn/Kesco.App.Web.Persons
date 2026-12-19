@@ -35,7 +35,7 @@
             </section>
             <PersonDossierSections @key="_entry.PersonId" PersonId="_entry.PersonId.Value" PersonType="_entry.CardType!.Value"
                                    CurrentUser="CurrentUser!" ShowMainMenu="_entry.ShowMainMenu" TerritoryId="_entry.TerritoryId"
-                                   Unavailable="HandleUnavailable" />
+                                   Unavailable="HandleUnavailable" Preferences="_preferences" Clid="_request!.Clid" />
         }
         else if (_entry?.Status == PersonDossierEntryStatus.EmployeeWithoutPerson)
         {
@@ -67,6 +67,7 @@
     [Inject(Key = "DS_person")] private DbManager Persons { get; set; } = null!;
     [Inject(Key = "DS_user")] private DbManager Users { get; set; } = null!;
     private Employee? CurrentUser { get; set; }
+    private PersonEditorPreferences _preferences = PersonEditorPreferences.Default;
 
     /// <inheritdoc />
     protected override void OnParametersSet()
@@ -118,6 +119,7 @@
                 _message = "Не удалось подтвердить текущего сотрудника.";
                 return;
             }
+            _preferences = await PersonSettingsData.LoadAsync(Users, request.Clid, pending.Token);
             var entry = await PersonDossierEntryData.ResolveAsync(Persons, Users,
                 request.PersonId, request.EmployeeId, request.ShowMainMenu, pending.Token);
             if (version != _version) return;
@@ -128,6 +130,10 @@
         catch (SqlException)
         {
             if (version == _version) _message = "Не удалось загрузить досье. Подробности ошибки приведены выше.";
+        }
+        catch (FormatException error)
+        {
+            if (version == _version) _message = error.Message;
         }
         finally
         {

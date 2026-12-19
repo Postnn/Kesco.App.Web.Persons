@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype"><value>text/microsoft-resx</value></resheader>
+  <resheader name="version"><value>2.0</value></resheader>
+  <resheader name="reader"><value>System.Resources.ResXResourceReader, System.Windows.Forms</value></resheader>
+  <resheader name="writer"><value>System.Resources.ResXResourceWriter, System.Windows.Forms</value></resheader>
+  <data name="Persons_Dossier_Section_1" xml:space="preserve"><value>details of juridical person</value></data>
+  <data name="Persons_Dossier_Section_2" xml:space="preserve"><value>details of natural person</value></data>
+  <data name="Persons_Dossier_Section_3" xml:space="preserve"><value>responsible staff</value></data>
+  <data name="Persons_Dossier_Section_4" xml:space="preserve"><value>types of persons</value></data>
+  <data name="Persons_Dossier_Section_5" xml:space="preserve"><value>contacts</value></data>
+  <data name="Persons_Dossier_Section_6" xml:space="preserve"><value>details</value></data>
+  <data name="Persons_Dossier_Section_7" xml:space="preserve"><value>employees</value></data>
+  <data name="Persons_Dossier_Section_8" xml:space="preserve"><value>places of work</value></data>
+  <data name="Persons_Dossier_Section_9" xml:space="preserve"><value>head offices</value></data>
+  <data name="Persons_Dossier_Section_10" xml:space="preserve"><value>representatives (assistant)</value></data>
+  <data name="Persons_Dossier_Section_11" xml:space="preserve"><value>subordinate organizations</value></data>
+  <data name="Persons_Dossier_Section_12" xml:space="preserve"><value>managers</value></data>
+  <data name="Persons_Dossier_Section_13" xml:space="preserve"><value>owners</value></data>
+  <data name="Persons_Dossier_Section_14" xml:space="preserve"><value>property</value></data>
+  <data name="Persons_Dossier_Section_15" xml:space="preserve"><value>accounts</value></data>
+  <data name="Persons_Dossier_Section_16" xml:space="preserve"><value>providing banking services</value></data>
+  <data name="Persons_Dossier_Section_17" xml:space="preserve"><value>storage services</value></data>
+  <data name="Persons_Dossier_Section_18" xml:space="preserve"><value>warehouses</value></data>
+  <data name="Persons_Dossier_Section_19" xml:space="preserve"><value>certificate for wholesale impl. of OP</value></data>
+  <data name="Persons_Dossier_Menu_1" xml:space="preserve"><value>contact</value></data>
+  <data name="Persons_Dossier_Menu_2" xml:space="preserve"><value>details</value></data>
+  <data name="Persons_Dossier_Menu_3" xml:space="preserve"><value>employee</value></data>
+  <data name="Persons_Dossier_Menu_4" xml:space="preserve"><value>job</value></data>
+  <data name="Persons_Dossier_Menu_5" xml:space="preserve"><value>parent organization</value></data>
+  <data name="Persons_Dossier_Menu_6" xml:space="preserve"><value>representative (assistant)</value></data>
+  <data name="Persons_Dossier_Menu_7" xml:space="preserve"><value>subordinate organization</value></data>
+  <data name="Persons_Dossier_Menu_8" xml:space="preserve"><value>head</value></data>
+  <data name="Persons_Dossier_Menu_9" xml:space="preserve"><value>owner</value></data>
+  <data name="Persons_Dossier_Menu_10" xml:space="preserve"><value>ownership</value></data>
+  <data name="Persons_Dossier_Menu_11" xml:space="preserve"><value>account</value></data>
+  <data name="Persons_Dossier_Menu_12" xml:space="preserve"><value>provision of banking services</value></data>
+  <data name="Persons_Dossier_Menu_13" xml:space="preserve"><value>storage services</value></data>
+  <data name="Persons_Dossier_Menu_14" xml:space="preserve"><value>warehouse</value></data>
+  <data name="Persons_Dossier_Menu_15" xml:space="preserve"><value>certificate for wholesale impl. of OP</value></data>
+  <data name="Persons_Dossier_Menu_16" xml:space="preserve"><value>accounting Abacus</value></data>
+  <data name="Persons_Dossier_Menu_17" xml:space="preserve"><value>accounting 1С</value></data>
+  <data name="Persons_Dossier_Menu_18" xml:space="preserve"><value>export to Aspect</value></data>
+</root>

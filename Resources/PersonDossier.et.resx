@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype"><value>text/microsoft-resx</value></resheader>
+  <resheader name="version"><value>2.0</value></resheader>
+  <resheader name="reader"><value>System.Resources.ResXResourceReader, System.Windows.Forms</value></resheader>
+  <resheader name="writer"><value>System.Resources.ResXResourceWriter, System.Windows.Forms</value></resheader>
+  <data name="Persons_Dossier_Section_1" xml:space="preserve"><value>uksikasjad juriidiline isik</value></data>
+  <data name="Persons_Dossier_Section_2" xml:space="preserve"><value>uksikasjad fuusiline isik</value></data>
+  <data name="Persons_Dossier_Section_3" xml:space="preserve"><value>vastutav personal</value></data>
+  <data name="Persons_Dossier_Section_4" xml:space="preserve"><value>tuupi inimesi - vastaspoole</value></data>
+  <data name="Persons_Dossier_Section_5" xml:space="preserve"><value>sidemed</value></data>
+  <data name="Persons_Dossier_Section_6" xml:space="preserve"><value>detailid</value></data>
+  <data name="Persons_Dossier_Section_7" xml:space="preserve"><value>tootajad</value></data>
+  <data name="Persons_Dossier_Section_8" xml:space="preserve"><value>tookoht</value></data>
+  <data name="Persons_Dossier_Section_9" xml:space="preserve"><value>peakontorid</value></data>
+  <data name="Persons_Dossier_Section_10" xml:space="preserve"><value>esindajad (abistaja)</value></data>
+  <data name="Persons_Dossier_Section_11" xml:space="preserve"><value>allorganisatsioonides</value></data>
+  <data name="Persons_Dossier_Section_12" xml:space="preserve"><value>juhid</value></data>
+  <data name="Persons_Dossier_Section_13" xml:space="preserve"><value>omanike</value></data>
+  <data name="Persons_Dossier_Section_14" xml:space="preserve"><value>kinnisvara</value></data>
+  <data name="Persons_Dossier_Section_15" xml:space="preserve"><value>raamatupidamise</value></data>
+  <data name="Persons_Dossier_Section_16" xml:space="preserve"><value>pangateenuste osutamiseks</value></data>
+  <data name="Persons_Dossier_Section_17" xml:space="preserve"><value>hoiuteenused</value></data>
+  <data name="Persons_Dossier_Section_18" xml:space="preserve"><value>laod</value></data>
+  <data name="Persons_Dossier_Section_19" xml:space="preserve"><value>sertifikaadi hulgimuuk. rakendamise OP</value></data>
+  <data name="Persons_Dossier_Menu_1" xml:space="preserve"><value>kontakt</value></data>
+  <data name="Persons_Dossier_Menu_2" xml:space="preserve"><value>detailid</value></data>
+  <data name="Persons_Dossier_Menu_3" xml:space="preserve"><value>tootaja</value></data>
+  <data name="Persons_Dossier_Menu_4" xml:space="preserve"><value>too</value></data>
+  <data name="Persons_Dossier_Menu_5" xml:space="preserve"><value>peaorganisatsioon</value></data>
+  <data name="Persons_Dossier_Menu_6" xml:space="preserve"><value>esindaja (assistent)</value></data>
+  <data name="Persons_Dossier_Menu_7" xml:space="preserve"><value>allorganisatsioon</value></data>
+  <data name="Persons_Dossier_Menu_8" xml:space="preserve"><value>pea</value></data>
+  <data name="Persons_Dossier_Menu_9" xml:space="preserve"><value>omanik</value></data>
+  <data name="Persons_Dossier_Menu_10" xml:space="preserve"><value>omandioigus</value></data>
+  <data name="Persons_Dossier_Menu_11" xml:space="preserve"><value>konto</value></data>
+  <data name="Persons_Dossier_Menu_12" xml:space="preserve"><value>pangateenuste osutamine</value></data>
+  <data name="Persons_Dossier_Menu_13" xml:space="preserve"><value>hoiuteenused</value></data>
+  <data name="Persons_Dossier_Menu_14" xml:space="preserve"><value>ladu</value></data>
+  <data name="Persons_Dossier_Menu_15" xml:space="preserve"><value>sertifikaadi hulgimuuk. rakendamise OP</value></data>
+  <data name="Persons_Dossier_Menu_16" xml:space="preserve"><value>raamatupidamine Abacus</value></data>
+  <data name="Persons_Dossier_Menu_17" xml:space="preserve"><value>raamatupidamine 1С</value></data>
+  <data name="Persons_Dossier_Menu_18" xml:space="preserve"><value>eksport Aspect</value></data>
+</root>

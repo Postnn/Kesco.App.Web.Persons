@@ -233,7 +233,8 @@
         var url = Config["URI_person_form"] is { Length: > 0 } configured
             ? configured
             : Navigation.ToAbsoluteUri("Dossier.aspx").AbsoluteUri;
-        return QueryHelpers.AddQueryString(url, "id", id.ToString(CultureInfo.InvariantCulture));
+        url = QueryHelpers.AddQueryString(url, "id", id.ToString(CultureInfo.InvariantCulture));
+        return QueryHelpers.AddQueryString(url, "clid", (_entry?.Clid ?? 0).ToString(CultureInfo.InvariantCulture));
     }
 
     private async Task OpenPersonAsync(int id)

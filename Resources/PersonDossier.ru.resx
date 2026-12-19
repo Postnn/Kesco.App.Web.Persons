@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype"><value>text/microsoft-resx</value></resheader>
+  <resheader name="version"><value>2.0</value></resheader>
+  <resheader name="reader"><value>System.Resources.ResXResourceReader, System.Windows.Forms</value></resheader>
+  <resheader name="writer"><value>System.Resources.ResXResourceWriter, System.Windows.Forms</value></resheader>
+  <data name="Persons_Dossier_Section_1" xml:space="preserve"><value>данные юридического лица</value></data>
+  <data name="Persons_Dossier_Section_2" xml:space="preserve"><value>данные физического лица</value></data>
+  <data name="Persons_Dossier_Section_3" xml:space="preserve"><value>ответственные сотрудники</value></data>
+  <data name="Persons_Dossier_Section_4" xml:space="preserve"><value>типы лица - контрагента</value></data>
+  <data name="Persons_Dossier_Section_5" xml:space="preserve"><value>контакты</value></data>
+  <data name="Persons_Dossier_Section_6" xml:space="preserve"><value>реквизиты</value></data>
+  <data name="Persons_Dossier_Section_7" xml:space="preserve"><value>работники</value></data>
+  <data name="Persons_Dossier_Section_8" xml:space="preserve"><value>места работы</value></data>
+  <data name="Persons_Dossier_Section_9" xml:space="preserve"><value>головные организации</value></data>
+  <data name="Persons_Dossier_Section_10" xml:space="preserve"><value>представители (помощники)</value></data>
+  <data name="Persons_Dossier_Section_11" xml:space="preserve"><value>подчиненные организации</value></data>
+  <data name="Persons_Dossier_Section_12" xml:space="preserve"><value>руководители</value></data>
+  <data name="Persons_Dossier_Section_13" xml:space="preserve"><value>владельцы</value></data>
+  <data name="Persons_Dossier_Section_14" xml:space="preserve"><value>собственность</value></data>
+  <data name="Persons_Dossier_Section_15" xml:space="preserve"><value>счета</value></data>
+  <data name="Persons_Dossier_Section_16" xml:space="preserve"><value>предоставление банковских услуг</value></data>
+  <data name="Persons_Dossier_Section_17" xml:space="preserve"><value>предоставление услуг хранения</value></data>
+  <data name="Persons_Dossier_Section_18" xml:space="preserve"><value>склады</value></data>
+  <data name="Persons_Dossier_Section_19" xml:space="preserve"><value>свидетельство на опт. реал. НП</value></data>
+  <data name="Persons_Dossier_Menu_1" xml:space="preserve"><value>контакт</value></data>
+  <data name="Persons_Dossier_Menu_2" xml:space="preserve"><value>реквизиты</value></data>
+  <data name="Persons_Dossier_Menu_3" xml:space="preserve"><value>работника</value></data>
+  <data name="Persons_Dossier_Menu_4" xml:space="preserve"><value>место работы</value></data>
+  <data name="Persons_Dossier_Menu_5" xml:space="preserve"><value>головную организацию</value></data>
+  <data name="Persons_Dossier_Menu_6" xml:space="preserve"><value>представителя (помощника)</value></data>
+  <data name="Persons_Dossier_Menu_7" xml:space="preserve"><value>подчиненную организацию</value></data>
+  <data name="Persons_Dossier_Menu_8" xml:space="preserve"><value>руководителя</value></data>
+  <data name="Persons_Dossier_Menu_9" xml:space="preserve"><value>владельца</value></data>
+  <data name="Persons_Dossier_Menu_10" xml:space="preserve"><value>в собственность</value></data>
+  <data name="Persons_Dossier_Menu_11" xml:space="preserve"><value>счет</value></data>
+  <data name="Persons_Dossier_Menu_12" xml:space="preserve"><value>предоставление банковских услуг</value></data>
+  <data name="Persons_Dossier_Menu_13" xml:space="preserve"><value>предоставление услуг хранения</value></data>
+  <data name="Persons_Dossier_Menu_14" xml:space="preserve"><value>склад</value></data>
+  <data name="Persons_Dossier_Menu_15" xml:space="preserve"><value>свидетельство на опт. реал. НП</value></data>
+  <data name="Persons_Dossier_Menu_16" xml:space="preserve"><value>бухгалтерский учёт Abacus</value></data>
+  <data name="Persons_Dossier_Menu_17" xml:space="preserve"><value>бухгалтерский учёт 1С</value></data>
+  <data name="Persons_Dossier_Menu_18" xml:space="preserve"><value>экспорт в Aspect</value></data>
+</root>
