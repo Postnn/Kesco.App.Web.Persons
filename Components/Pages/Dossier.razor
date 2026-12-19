@@ -35,7 +35,8 @@
             </section>
             <PersonDossierSections @key="_entry.PersonId" PersonId="_entry.PersonId.Value" PersonType="_entry.CardType!.Value"
                                    CurrentUser="CurrentUser!" ShowMainMenu="_entry.ShowMainMenu" TerritoryId="_entry.TerritoryId"
-                                   Unavailable="HandleUnavailable" Preferences="_preferences" Clid="_request!.Clid" />
+                                   Unavailable="HandleUnavailable" Preferences="_preferences" Clid="_request!.Clid"
+                                   HideOldVersion="_request!.HideOldVersion" />
         }
         else if (_entry?.Status == PersonDossierEntryStatus.EmployeeWithoutPerson)
         {

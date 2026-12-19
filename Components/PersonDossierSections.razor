@@ -45,13 +45,30 @@
 {
     <MudAlert Severity="Severity.Warning">@_menuError</MudAlert>
 }
+@if (_navigationError is not null)
+{
+    <MudAlert Severity="Severity.Warning">
+        @_navigationError
+        @if (_createdPersonId.HasValue)
+        {
+            <ClayButton Icon="@Icons.Material.Filled.OpenInNew" Text="Открыть созданное лицо"
+                        OnClick="RetryCreatedDossierAsync" />
+        }
+    </MudAlert>
+}
 @if (_loading)
 {
     <MudProgressLinear Indeterminate="true" aria-label="Загрузка секций досье" />
 }
 else if (_message is not null)
 {
-    <MudAlert Severity="Severity.Warning">@_message</MudAlert>
+    <MudAlert Severity="Severity.Warning">
+        @_message
+        @if (_showReload)
+        {
+            <ClayButton Icon="@Icons.Material.Filled.Refresh" Text="Повторить чтение" OnClick="ReloadAsync" />
+        }
+    </MudAlert>
 }
 else
 {
@@ -161,10 +178,10 @@ else
                                 <div>
                                     <MudText Typo="Typo.body2">@row.Caption</MudText>
                                     <MudText Typo="Typo.body1">@DisplayText(row.Field)</MudText>
-                                    @if (ResourceId(row.Field) is int resourceId)
+                                    @foreach (var resource in PersonResourceReferenceParser.Read(row.Field))
                                     {
-                                        <ClayButton Icon="@Icons.Material.Filled.Link" Text="Открыть ресурс"
-                                                    Disabled="_openingResource" OnClick="@(() => OpenResourceAsync(resourceId))" />
+                                        <ClayButton Icon="@Icons.Material.Filled.Link" Text="@($"Открыть ресурс: {resource.Caption}")"
+                                                    Disabled="_openingResource" OnClick="@(() => OpenResourceAsync(resource.Id))" />
                                     }
                                     @if (_showChanges && (row.ChangedByName is not null || row.ChangedAt.HasValue))
                                     {
@@ -205,6 +222,9 @@ else
     private bool _loading = true;
     private string? _message;
     private string? _menuError;
+    private string? _navigationError;
+    private int? _createdPersonId;
+    private bool _showReload;
     private int _version;
     private bool _loadPending;
     private bool _disposed;
@@ -225,6 +245,8 @@ else
     [Parameter] public PersonEditorPreferences? Preferences { get; set; }
     /// <summary>Код клиентского контекста личных настроек.</summary>
     [Parameter] public int Clid { get; set; }
+    /// <summary>Передавать hideOldVer в поддерживающий его редактор версии реквизитов.</summary>
+    [Parameter] public bool HideOldVersion { get; set; }
     /// <summary>Подтверждённая потеря лица или доступа требует очистки всего досье.</summary>
     [Parameter] public EventCallback<string> Unavailable { get; set; }
     [Inject(Key = "DS_person")] private DbManager Persons { get; set; } = null!;
@@ -248,6 +270,9 @@ else
         _items = [];
         _message = null;
         _menuError = null;
+        _navigationError = null;
+        _createdPersonId = null;
+        _showReload = false;
         _loading = true;
         _loadPending = true;
     }
@@ -342,6 +367,7 @@ else
         _version++;
         _states.Clear();
         _message = null;
+        _showReload = false;
         _loading = true;
         await LoadAllAsync(_version);
         await LoadMenuAsync(_version);
@@ -357,6 +383,7 @@ else
         var settingsVersion = ++_settingsVersion;
         _states.Clear();
         _message = null;
+        _showReload = false;
         _loading = true;
         await LoadAllAsync(_version);
         await LoadMenuAsync(_version);
@@ -464,13 +491,6 @@ else
         _refreshes.Clear();
     }
 
-    private static int? ResourceId(string? value)
-    {
-        if (value?.Contains("resourceRef", StringComparison.OrdinalIgnoreCase) != true) return null;
-        var match = Regex.Match(value, "data-id\\D+(\\d+)", RegexOptions.IgnoreCase);
-        return match.Success && int.TryParse(match.Groups[1].Value, out var id) && id > 0 ? id : null;
-    }
-
     private async Task OpenResourceAsync(int id)
     {
         if (_openingResource || _disposed) return;
@@ -538,7 +558,7 @@ else
     private async Task EditPropsAsync(PersonDossierSection definition, PersonDossierContextRow row)
     {
         var link = PersonDossierLinks.Resolve(definition.EditForm ?? definition.FormUrl,
-            definition.UrlParameters, definition.Id, PersonId, PersonType, Config);
+            definition.UrlParameters, definition.Id, PersonId, PersonType, Config, new Uri(Navigation.BaseUri));
         if (!link.Available)
         {
             Snackbar.Add(link.Error ?? "Редактор не настроен.", Severity.Error);
@@ -546,14 +566,18 @@ else
         }
         var address = QueryHelpers.AddQueryString(link.Address!, "id", row.Id.ToString());
         address = QueryHelpers.AddQueryString(address, "sectionId", definition.Id.ToString());
+        if (HideOldVersion) address = QueryHelpers.AddQueryString(address, "hideOldVer", "true");
         address = QueryHelpers.AddQueryString(address, "return", "1");
         address = QueryHelpers.AddQueryString(address, "returnFormat", "items");
         await OpenAsync(address, ApplyChangeAsync);
     }
 
     private PersonDossierLink ConfiguredLink(string key) => string.IsNullOrWhiteSpace(Config[key])
-        ? new(null, $"Не настроен параметр {key}.") : new(Config[key], null);
-    private PersonDossierLink MenuLink(PersonMenuItem item) => PersonDossierLinks.Resolve(item, PersonId, PersonType, Config);
+        ? new(null, $"Не настроен параметр {key}.")
+        : PersonDossierLinks.Resolve("@" + key["URI_".Length..], "", null, PersonId, PersonType, Config,
+            new Uri(Navigation.BaseUri));
+    private PersonDossierLink MenuLink(PersonMenuItem item) =>
+        PersonDossierLinks.Resolve(item, PersonId, PersonType, Config, new Uri(Navigation.BaseUri));
 
     private async Task SearchAsync() => await Windows.OpenAsync(
         Navigation.ToAbsoluteUri("Search").AbsoluteUri, "persons-search", _lifetime.Token);
@@ -600,7 +624,7 @@ else
         address = Navigation.ToAbsoluteUri(address).AbsoluteUri;
         try
         {
-            await AdvancedSearch.OpenRecoverableAsync(address, true, Guid.NewGuid().ToString("N"),
+            await AdvancedSearch.OpenRecoverableAsync(address, false, Guid.NewGuid().ToString("N"),
                 token => Task.FromResult(!_disposed), (_, _) => Task.CompletedTask, apply, _lifetime.Token);
         }
         catch (Exception error) when (error is JSException or InvalidOperationException or ArgumentException)
@@ -613,12 +637,38 @@ else
     {
         var choices = PersonDialogResult.ParseSelection(value.GetRawText());
         if (choices.Count != 1 || choices[0].Id <= 0) return ClaySelectReturnDecision.Rejected;
-        var id = choices[0].Id;
+        _createdPersonId = choices[0].Id;
+        await OpenCreatedDossierAsync(token);
+        return ClaySelectReturnDecision.Accepted;
+    }
+
+    private async Task RetryCreatedDossierAsync()
+    {
+        if (_createdPersonId.HasValue) await OpenCreatedDossierAsync(_lifetime.Token);
+    }
+
+    private async Task OpenCreatedDossierAsync(CancellationToken token)
+    {
+        if (_createdPersonId is not int id) return;
         var address = QueryHelpers.AddQueryString(Navigation.ToAbsoluteUri("Dossier.aspx").AbsoluteUri,
             "id", id.ToString(System.Globalization.CultureInfo.InvariantCulture));
         address = QueryHelpers.AddQueryString(address, "clid", Clid.ToString(System.Globalization.CultureInfo.InvariantCulture));
-        return await Windows.OpenAsync(address, formKey: $"persons-dossier-{id}", cancellationToken: token)
-            ? ClaySelectReturnDecision.Accepted : ClaySelectReturnDecision.Rejected;
+        var opened = false;
+        try
+        {
+            opened = await Windows.OpenAsync(address, formKey: $"persons-dossier-{id}", cancellationToken: token);
+        }
+        catch (Exception error) when (error is JSException or InvalidOperationException) { }
+        if (opened)
+        {
+            _createdPersonId = null;
+            _navigationError = null;
+        }
+        else
+        {
+            _navigationError = $"Лицо {id} создано, но досье не открылось. Повторите только открытие.";
+        }
+        if (!_disposed) await InvokeAsync(StateHasChanged);
     }
 
     private async Task<ClaySelectReturnDecision> ApplyChangeAsync(JsonElement value, CancellationToken token)
@@ -626,6 +676,8 @@ else
         if (_disposed || token.IsCancellationRequested) return ClaySelectReturnDecision.Stale;
         if (PersonDialogResult.ParseSelection(value.GetRawText()).Count == 0) return ClaySelectReturnDecision.Rejected;
         await ReloadAsync();
+        _showReload = _message is not null;
+        if (_showReload && !_disposed) await InvokeAsync(StateHasChanged);
         return ClaySelectReturnDecision.Accepted;
     }
 

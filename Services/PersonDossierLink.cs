@@ -15,17 +15,30 @@ public sealed record PersonDossierLink(string? Address, string? Error)
 /// <summary>Строит ссылки досье по правилам legacy без небезопасной конкатенации.</summary>
 public static class PersonDossierLinks
 {
+    private static readonly HashSet<string> KnownLocalRoutes = new(StringComparer.OrdinalIgnoreCase)
+        { "Search", "Search.aspx", "Dossier", "Dossier.aspx", "Employee.aspx" };
+
     /// <summary>Разрешает FormURL, URI_, URLParameters и специальные пункты 9/10.</summary>
-    public static PersonDossierLink Resolve(PersonMenuItem item, int personId, int personType, IConfiguration config) =>
-        Resolve(item.FormUrl, item.UrlParameters, item.Id, personId, personType, config);
+    public static PersonDossierLink Resolve(PersonMenuItem item, int personId, int personType, IConfiguration config,
+        Uri baseUri) => Resolve(item.FormUrl, item.UrlParameters, item.Id, personId, personType, config, baseUri);
 
     /// <summary>Строит ссылку с разрешёнными маршрутами и закодированными параметрами.</summary>
     public static PersonDossierLink Resolve(string? formUrl, string? urlParameters, int? itemId,
-        int personId, int personType, IConfiguration config)
+        int personId, int personType, IConfiguration config, Uri baseUri)
     {
         string? address = null;
         string? error = null;
-        if (!string.IsNullOrWhiteSpace(formUrl) && formUrl != "aspect.aspx")
+        if ((string.IsNullOrWhiteSpace(formUrl) || string.Equals(formUrl, "aspect.aspx", StringComparison.OrdinalIgnoreCase)) && itemId is 9 or 10)
+        {
+            var key = personType == 1 ? "URI_requisites_form" : "URI_natural_form";
+            address = config[key];
+            if (string.IsNullOrWhiteSpace(address))
+                error = $"Редактор ещё не перенесён. Не настроен действующий параметр {key}.";
+            urlParameters ??= personType == 1
+                ? $"id=0&PersonID={personId}&type=1"
+                : $"id=0&PersonID={personId}&type=2&act=1";
+        }
+        else if (!string.IsNullOrWhiteSpace(formUrl) && !string.Equals(formUrl, "aspect.aspx", StringComparison.OrdinalIgnoreCase))
         {
             if (formUrl.StartsWith('@'))
             {
@@ -35,7 +48,12 @@ public static class PersonDossierLinks
             }
             else if (formUrl.StartsWith('/') && !formUrl.StartsWith("//") && !formUrl.Contains('\\'))
             {
-                address = formUrl;
+                var relative = formUrl.TrimStart('/');
+                var route = relative.Split('?', '#')[0];
+                if (!KnownLocalRoutes.Contains(route))
+                    error = $"Локальная форма {route} ещё не перенесена.";
+                else
+                    address = new Uri(baseUri, relative).AbsoluteUri;
             }
             else if (Uri.TryCreate(formUrl, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https" && uri.UserInfo.Length == 0)
             {
@@ -46,17 +64,37 @@ public static class PersonDossierLinks
                 error = "Адрес формы не поддерживается.";
             }
         }
-        else if (itemId is 9 or 10)
-        {
-            address = personType == 1
-                ? $"/Requisites/Index?id=0&PersonID={personId}&type=1"
-                : $"/Natural/Index?id=0&PersonID={personId}&type=2&act=1";
-        }
         else
         {
             error = "Для команды не задан адрес формы.";
         }
+        if (string.IsNullOrWhiteSpace(error) && !string.IsNullOrWhiteSpace(address))
+        {
+            if (Uri.TryCreate(address, UriKind.Absolute, out var absolute))
+            {
+                if (absolute.Scheme is not ("http" or "https") || absolute.UserInfo.Length != 0)
+                    error = "Адрес формы не поддерживается.";
+                else
+                    address = absolute.AbsoluteUri;
+            }
+            else if (address.StartsWith('/') && !address.StartsWith("//") && !address.Contains('\\'))
+            {
+                var relative = address.TrimStart('/');
+                var route = relative.Split('?', '#')[0];
+                if (!KnownLocalRoutes.Contains(route)) error = $"Локальная форма {route} ещё не перенесена.";
+                else address = new Uri(baseUri, relative).AbsoluteUri;
+            }
+            else
+            {
+                error = "Адрес формы не поддерживается.";
+            }
+        }
         if (!string.IsNullOrWhiteSpace(error) || string.IsNullOrWhiteSpace(address)) return new(null, error ?? "Адрес не задан.");
+        var targetPath = new Uri(address).AbsolutePath;
+        if (targetPath.EndsWith("/store.aspx", StringComparison.OrdinalIgnoreCase))
+            return new(null, "Отдельный возврат Store.aspx будет подключён вместе с редактором на этапе P15.");
+        if (targetPath.EndsWith("/card.aspx", StringComparison.OrdinalIgnoreCase))
+            return new(null, "Промежуточный выбор периода Card.aspx будет подключён вместе с редактором реквизитов.");
 
         if (urlParameters is not null)
         {
