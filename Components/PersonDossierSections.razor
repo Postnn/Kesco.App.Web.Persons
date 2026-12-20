@@ -171,6 +171,22 @@ else
                                 firstGroup = false;
                             }
                         }
+                        else if (definition.ViewName == "PersonTypes")
+                        {
+                            @foreach (var group in state.Data.Rows.GroupBy(row => DisplayText(row.Caption))
+                                         .OrderBy(group => group.Key, StringComparer.OrdinalIgnoreCase))
+                            {
+                                var first = group.First();
+                                <div>
+                                    <MudText Typo="Typo.body2">@group.Key</MudText>
+                                    <MudText Typo="Typo.body1">@string.Join(", ", group.Select(row => DisplayText(row.Field)))</MudText>
+                                    @if (_showChanges && (first.ChangedByName is not null || first.ChangedAt.HasValue))
+                                    {
+                                        <MudText Typo="Typo.body2">Изменил: @first.ChangedByName <ClayLocalTime Value="first.ChangedAt" /></MudText>
+                                    }
+                                </div>
+                            }
+                        }
                         else if (definition.ViewName == "Stores")
                         {
                             var editor = ExternalEditorLink(definition);
