@@ -51,7 +51,18 @@ public sealed class PersonSearchSession : IDisposable
     /// <summary>Задаёт исходные условия без обращения к БД.</summary>
     public void Initialize(PersonSearchQuery query)
     {
+        CancelPending();
         Query = query;
+        Rows = [];
+        TotalCount = 0;
+        PageNumber = 1;
+        PageSize = 40;
+        SortField = PersonSearchSortField.Nickname;
+        SortDescending = false;
+        SecondarySortField = null;
+        SecondarySortDescending = false;
+        HasQuery = false;
+        Failed = false;
         _executedQuery = null;
     }
 

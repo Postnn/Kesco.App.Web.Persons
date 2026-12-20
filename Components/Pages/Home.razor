@@ -44,11 +44,11 @@
             <div class="clay-search-controls clay-search-controls--spaced">
                 <div class="clay-search-scope">
                     <ClayCheckbox State="WhereFlag(1)" StateChanged="@(value => SetWhereFlag(1, value))"
-                                  Disabled="@(!_ready || _search.Query.WhereSearchLocked)" Label="названия лиц" />
+                                  Disabled="@(!_ready || _search.Query.WhereSearchLocked || _search.Query.IsLocked("PersonWhereSearch"))" Label="названия лиц" />
                     <ClayCheckbox State="WhereFlag(2)" StateChanged="@(value => SetWhereFlag(2, value))"
-                                  Disabled="@(!_ready || _search.Query.WhereSearchLocked)" Label="реквизиты лиц" />
+                                  Disabled="@(!_ready || _search.Query.WhereSearchLocked || _search.Query.IsLocked("PersonWhereSearch"))" Label="реквизиты лиц" />
                     <ClayCheckbox State="WhereFlag(4)" StateChanged="@(value => SetWhereFlag(4, value))"
-                                  Disabled="@(!_ready || _search.Query.WhereSearchLocked)" Label="контакты лиц" />
+                                  Disabled="@(!_ready || _search.Query.WhereSearchLocked || _search.Query.IsLocked("PersonWhereSearch"))" Label="контакты лиц" />
                 </div>
                 <div class="clay-search-scope">
                     <ClayRadioGroup TValue="int" Items="HowSearchItems" Value="_search.Query.HowSearch"
@@ -58,7 +58,7 @@
                     <ClayButton Icon="@Icons.Material.Filled.Search" Text="поиск" OnClick="SearchAsync"
                                 Disabled="@(!_ready || _search.Loading || _returning)" />
                     <div class="clay-search-input" @onkeydown="SearchKeyAsync">
-                        <ClayText @ref="_searchText" Value="@_search.Query.Search" ValueChanged="_search.EditSearch" Options="SearchOptions" />
+                        <ClayText @ref="_searchText" Value="@_search.Query.Search" ValueChanged="EditSearch" Options="SearchOptions" />
                     </div>
                 </div>
             </div>
@@ -106,17 +106,21 @@
 </ClaySearchPage>
 
 @code {
-    private static readonly ClayTextOptions SearchOptions = new()
+    private readonly ClayTextOptions SearchOptions = new()
     {
         Label = "Поиск",
         Placeholder = "Поиск по псевдониму, реквизитам и контактам"
     };
-    private static readonly ClayRadioGroupOptions HowSearchOptions = new() { Class = "clay-search-scope" };
+    private readonly ClayRadioGroupOptions HowSearchOptions = new() { Class = "clay-search-scope" };
     private static readonly ClayToolbarButtonOptions CreateJuridicalOptions = new() { Text = "Создание юридического лица", Icon = Icons.Material.Filled.Home };
     private static readonly ClayToolbarButtonOptions CreateNaturalOptions = new() { Text = "Создание физического лица", Icon = Icons.Material.Filled.Person };
     private static readonly ClayRadioOption<int>[] HowSearchItems = [new(1, "содержат"), new(2, "начинаются с")];
     private readonly PersonSearchSession _search = new();
     private readonly CancellationTokenSource _lifetime = new();
+    private CancellationTokenSource? _pending;
+    private string? _loadedAddress;
+    private bool _loadPending;
+    private int _loadVersion;
     private readonly ClayGridOptions _gridOptions = new()
     {
         Id = "persons-search-grid", Class = "clay-search-embedded", ShowToolbar = false,
@@ -142,9 +146,52 @@
                              Disabled="_returning" OnClick="@(() => ReturnAsync(row))" />;
 
     /// <inheritdoc />
+    protected override void OnInitialized() => Navigation.LocationChanged += LocationChanged;
+
+    private async void LocationChanged(object? sender, Microsoft.AspNetCore.Components.Routing.LocationChangedEventArgs args)
+    {
+        if (_disposed) return;
+        ResetForAddress(args.Location);
+        await InvokeAsync(StateHasChanged);
+    }
+
+    /// <inheritdoc />
+    protected override void OnParametersSet()
+    {
+        ResetForAddress(Navigation.Uri);
+        SearchOptions.Disabled = _search.Query.IsLocked("Search");
+        HowSearchOptions.Disabled = _search.Query.IsLocked("PersonHowSearch");
+    }
+
+    private void ResetForAddress(string address)
+    {
+        if (_loadedAddress == address) return;
+        _pending?.Cancel();
+        _pending?.Dispose();
+        _pending = null;
+        _loadVersion++;
+        _loadedAddress = address;
+        _loadPending = true;
+        _entry = null;
+        _requestId = null;
+        CurrentUser = null;
+        _preferences = PersonEditorPreferences.Default;
+        _gridOptions.PageSize = _preferences.PageSize;
+        _search.Initialize(new PersonSearchQuery());
+        _ready = false;
+        _returning = false;
+        _initialLoading = true;
+        _message = null;
+    }
+
+    /// <inheritdoc />
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        if (!firstRender) return;
+        if (!_loadPending) return;
+        _loadPending = false;
+        var version = _loadVersion;
+        var pending = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+        _pending = pending;
         try
         {
             var address = new Uri(Navigation.Uri);
@@ -152,33 +199,42 @@
             var request = PersonSearchRequest.Parse(address);
             _requestId = QueryHelpers.ParseQuery(address.Query).GetValueOrDefault("requestId").ToString();
             var login = (await Auth.GetAuthenticationStateAsync()).User.Identity?.Name;
-            CurrentUser = await Employee.GetCurrentWithRolesAsync(UsersDb, login, _lifetime.Token);
+            CurrentUser = await Employee.GetCurrentWithRolesAsync(UsersDb, login, pending.Token);
+            if (version != _loadVersion) return;
             if (CurrentUser is not { Id: > 0 })
             {
                 _message = "Не удалось подтвердить текущего сотрудника.";
                 return;
             }
-            _preferences = await PersonSettingsData.LoadAsync(UsersDb, _entry.Clid, _lifetime.Token);
+            _preferences = await PersonSettingsData.LoadAsync(UsersDb, _entry.Clid, pending.Token);
+            if (version != _loadVersion) return;
             _gridOptions.PageSize = _preferences.PageSize;
             _search.Initialize(request.WithDefaults(_preferences.Search).Query);
+            SearchOptions.Disabled = _search.Query.IsLocked("Search");
+            HowSearchOptions.Disabled = _search.Query.IsLocked("PersonHowSearch");
             _ready = true;
             if (_searchText is not null) await _searchText.FocusAsync();
-            await _search.InitializeAsync(ReadPageAsync, _preferences.PageSize, request.Execute, _lifetime.Token);
+            await _search.InitializeAsync(ReadPageAsync, _preferences.PageSize, request.Execute, pending.Token);
         }
-        catch (OperationCanceledException) when (_disposed) { }
+        catch (OperationCanceledException) when (_disposed || version != _loadVersion || pending.IsCancellationRequested) { }
         catch (SqlException)
         {
-            if (!_disposed) _message = "Не удалось загрузить форму. Подробности ошибки приведены выше.";
+            if (!_disposed && version == _loadVersion) _message = "Не удалось загрузить форму. Подробности ошибки приведены выше.";
         }
         catch (FormatException error)
         {
-            _message = error.Message;
+            if (version == _loadVersion) _message = error.Message;
         }
         finally
         {
-            _initialLoading = false;
-            UpdateEmptyText();
-            if (!_disposed) await InvokeAsync(StateHasChanged);
+            if (version == _loadVersion)
+            {
+                _initialLoading = false;
+                UpdateEmptyText();
+                if (!_disposed) await InvokeAsync(StateHasChanged);
+            }
+            if (ReferenceEquals(_pending, pending)) _pending = null;
+            pending.Dispose();
         }
     }
 
@@ -189,14 +245,23 @@
 
     private void SetWhereFlag(int flag, bool? selected)
     {
-        if (_search.Query.WhereSearchLocked) return;
+        if (_search.Query.WhereSearchLocked || _search.Query.IsLocked("PersonWhereSearch")) return;
         _search.UpdateQuery(query => query with
         {
             WhereSearch = selected == true ? query.WhereSearch | flag : query.WhereSearch & ~flag
         });
     }
 
-    private void SetHowSearch(int value) => _search.UpdateQuery(query => query with { HowSearch = value });
+    private void SetHowSearch(int value)
+    {
+        if (!_search.Query.IsLocked("PersonHowSearch"))
+            _search.UpdateQuery(query => query with { HowSearch = value });
+    }
+
+    private void EditSearch(string? text)
+    {
+        if (!_search.Query.IsLocked("Search")) _search.EditSearch(text);
+    }
 
     private Task SearchKeyAsync(KeyboardEventArgs args) =>
         _ready && args is { Key: "Enter", Repeat: false, AltKey: false, CtrlKey: false, MetaKey: false, ShiftKey: false }
@@ -308,6 +373,8 @@
     {
         if (_disposed) return;
         _disposed = true;
+        Navigation.LocationChanged -= LocationChanged;
+        _pending?.Cancel();
         _search.Dispose();
         _lifetime.Cancel();
         _lifetime.Dispose();

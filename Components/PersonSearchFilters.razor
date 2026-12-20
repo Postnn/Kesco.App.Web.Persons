@@ -18,25 +18,25 @@ else
 {
     <ClayFilterSection Options="TypeSection">
         <Header><ClayCheckbox State="TypeEnabled" StateChanged="SetTypeEnabled" Label="Показывать только"
-                              Title="Использовать ограничения по типам лиц при поиске." /></Header>
+                              Disabled="TypeLocked" Title="Использовать ограничения по типам лиц при поиске." /></Header>
         <ChildContent>
         @if (TypeEnabled)
         {
-            <ClayCheckbox State="HasFlag(Query.PersonType, 1)" StateChanged="@(value => SetTypeFlag(1, value))" Label="организации" />
-            <ClayCheckbox State="HasFlag(Query.PersonType, 2)" StateChanged="@(value => SetTypeFlag(2, value))" Label="физические лица" />
-            <ClayCheckbox State="HasFlag(Query.PersonType, 4)" StateChanged="@(value => SetTypeFlag(4, value))" Label="банки" />
+            <ClayCheckbox State="HasFlag(Query.PersonType, 1)" StateChanged="@(value => SetTypeFlag(1, value))" Disabled="TypeLocked" Label="организации" />
+            <ClayCheckbox State="HasFlag(Query.PersonType, 2)" StateChanged="@(value => SetTypeFlag(2, value))" Disabled="TypeLocked" Label="физические лица" />
+            <ClayCheckbox State="HasFlag(Query.PersonType, 4)" StateChanged="@(value => SetTypeFlag(4, value))" Disabled="TypeLocked" Label="банки" />
         }
     </ChildContent>
     </ClayFilterSection>
 
     <ClayFilterSection Options="CheckSection">
         <Header><ClayCheckbox State="CheckEnabled" StateChanged="SetCheckEnabled" Label="Достоверность лица"
-                              Title="Использовать ограничения по проверке лиц бухгалтерией при поиске" /></Header>
+                              Disabled="CheckLocked" Title="Использовать ограничения по проверке лиц бухгалтерией при поиске" /></Header>
         <ChildContent>
         @if (CheckEnabled)
         {
-            <ClayCheckbox State="HasFlag(Query.PersonCheck, 1)" StateChanged="@(value => SetCheckFlag(1, value))" Label="проверенные" />
-            <ClayCheckbox State="HasFlag(Query.PersonCheck, 2)" StateChanged="@(value => SetCheckFlag(2, value))" Label="не проверенные" />
+            <ClayCheckbox State="HasFlag(Query.PersonCheck, 1)" StateChanged="@(value => SetCheckFlag(1, value))" Disabled="CheckLocked" Label="проверенные" />
+            <ClayCheckbox State="HasFlag(Query.PersonCheck, 2)" StateChanged="@(value => SetCheckFlag(2, value))" Disabled="CheckLocked" Label="не проверенные" />
         }
     </ChildContent>
     </ClayFilterSection>
@@ -63,7 +63,7 @@ else
 
     <ClayFilterSection Options="AreaSection">
         <Header><ClayCheckbox State="AreaEnabled" StateChanged="SetAreaEnabled" Label="Страна регистрации"
-                              Title="Использовать ограничения по стране регистрации при поиске" /></Header>
+                              Disabled="AreaLocked" Title="Использовать ограничения по стране регистрации при поиске" /></Header>
         <ChildContent>
         @if (AreaEnabled)
         {
@@ -76,7 +76,7 @@ else
 
     <ClayFilterSection Options="LegalFormSection">
         <Header><ClayCheckbox State="LegalFormEnabled" StateChanged="SetLegalFormEnabled" Label="Организационно-правовая форма"
-                              Title="Использовать ограничения по организационно-правовой форме при поиске" /></Header>
+                              Disabled="LegalFormLocked" Title="Использовать ограничения по организационно-правовой форме при поиске" /></Header>
         <ChildContent>
         @if (LegalFormEnabled)
         {
@@ -91,9 +91,9 @@ else
         <Header>
             <div class="clay-filter-section__header-command">
                 <ClayCheckbox State="UsersEnabled" StateChanged="SetUsersEnabled" Label="Ответственные сотрудники"
-                              Title="Использовать ограничения по ответственным сотрудникам при поиске" />
+                              Disabled="UsersLocked" Title="Использовать ограничения по ответственным сотрудникам при поиске" />
                 <ClayButton Icon="@Icons.Material.Filled.Add" Text="Добавить ответственных сотрудников"
-                            Disabled="@(!UsersEnabled || _openingEmployees)" OnClick="OpenEmployeesAsync" />
+                            Disabled="@(!UsersEnabled || UsersLocked || _openingEmployees)" OnClick="OpenEmployeesAsync" />
             </div>
         </Header>
         <ChildContent>
@@ -103,7 +103,7 @@ else
             {
                 <div>
                     <ClayButton Icon="@Icons.Material.Filled.Remove" Text="Удалить из критерия поиска"
-                                OnClick="@(() => RemoveEmployee(id))" />
+                                Disabled="UsersLocked" OnClick="@(() => RemoveEmployee(id))" />
                     <span>@EmployeeName(id)</span>
                 </div>
             }
@@ -119,9 +119,9 @@ else
         <Header>
             <div class="clay-filter-section__header-command">
                 <ClayCheckbox State="ThemesEnabled" StateChanged="SetThemesEnabled" Label="Типы лиц"
-                              Title="Использовать ограничения по типам лиц при поиске" />
+                              Disabled="ThemesLocked" Title="Использовать ограничения по типам лиц при поиске" />
                 <ClayButton Icon="@Icons.Material.Filled.Add" Text="Добавить типы лиц"
-                            Disabled="@(!ThemesEnabled || _openingThemes)" OnClick="OpenThemesAsync" />
+                            Disabled="@(!ThemesEnabled || ThemesLocked || _openingThemes)" OnClick="OpenThemesAsync" />
             </div>
         </Header>
         <ChildContent>
@@ -131,7 +131,7 @@ else
             {
                 <div>
                     <ClayButton Icon="@Icons.Material.Filled.Remove" Text="Удалить из критерия поиска"
-                                OnClick="@(() => RemoveTheme(id))" />
+                                Disabled="ThemesLocked" OnClick="@(() => RemoveTheme(id))" />
                     <span>@ThemeName(id)</span>
                 </div>
             }
@@ -141,7 +141,7 @@ else
             }
             else
             {
-                <ClayCheckbox State="Query.SubThemes" StateChanged="SetSubThemes" Label="включая подтипы" />
+                <ClayCheckbox State="Query.SubThemes" StateChanged="SetSubThemes" Disabled="SubThemesLocked" Label="включая подтипы" />
             }
         }
     </ChildContent>
@@ -198,6 +198,13 @@ else
     private bool LegalFormEnabled => Query.LegalForm.HasValue;
     private bool UsersEnabled => Query.ResponsibleEmployees is not null;
     private bool ThemesEnabled => Query.Themes is not null;
+    private bool TypeLocked => Query.IsLocked("PersonType");
+    private bool CheckLocked => Query.IsLocked("PersonCheck");
+    private bool AreaLocked => Query.IsLocked("PersonArea");
+    private bool LegalFormLocked => Query.IsLocked("PersonOPForma");
+    private bool UsersLocked => Query.IsLocked("PersonUsers");
+    private bool ThemesLocked => Query.IsLocked("PersonThemes");
+    private bool SubThemesLocked => Query.IsLocked("PersonSubThemes") || ThemesLocked;
     private bool CanSelectProject => PersonAccessPolicy.CanSelectBusinessProject(CurrentUser);
     private int? AreaValue => Query.Area is > 0 ? Query.Area : null;
     private int? LegalFormValue => Query.LegalForm is > 0 ? Query.LegalForm : null;
@@ -249,39 +256,93 @@ else
     private void SyncOptions()
     {
         _visibleLegalForms = LegalForms.ToArray();
-        _projectOptions.Disabled = !ProjectEnabled || Query.ProjectLocked || Query.AllBusinessProject == 1;
-        _countryOptions.Disabled = !AreaEnabled;
-        _legalFormOptions.Disabled = !LegalFormEnabled;
+        _projectOptions.Disabled = Query.ProjectLocked || !ProjectEnabled || Query.AllBusinessProject == 1;
+        _countryOptions.Disabled = AreaLocked || !AreaEnabled;
+        _legalFormOptions.Disabled = LegalFormLocked || !LegalFormEnabled;
     }
 
-    private void SetTypeEnabled(bool? enabled) => Update(query => query with { PersonType = enabled == true ? query.PersonType ?? 7 : null });
-    private void SetTypeFlag(int flag, bool? selected) => Update(query => query with { PersonType = Flag(query.PersonType, flag, selected) });
-    private void SetCheckEnabled(bool? enabled) => Update(query => query with { PersonCheck = enabled == true ? query.PersonCheck ?? 3 : null });
-    private void SetCheckFlag(int flag, bool? selected) => Update(query => query with { PersonCheck = Flag(query.PersonCheck, flag, selected) });
-    private void SetProjectEnabled(bool? enabled) => Update(query => query with
+    private void SetTypeEnabled(bool? enabled)
     {
-        BusinessProject = enabled == true ? query.BusinessProject : null,
-        AllBusinessProject = enabled == true ? query.AllBusinessProject ?? 0 : null,
-        SubBusinessProject = enabled == true && query.SubBusinessProject
-    });
-    private void SetAllProjects(bool? all) => Update(query => query with { AllBusinessProject = all == true ? 1 : 0 });
-    private void SetProject(int? id) => Update(query => query with { BusinessProject = id });
-    private void SetSubProjects(bool? value) => Update(query => query with { SubBusinessProject = value == true });
-    private void SetAreaEnabled(bool? enabled) => Update(query => query with { Area = enabled == true ? query.Area ?? 0 : null });
-    private void SetArea(int? id) => Update(query => query with { Area = id ?? 0 });
-    private void SetLegalFormEnabled(bool? enabled) => Update(query => query with { LegalForm = enabled == true ? query.LegalForm ?? 0 : null });
-    private void SetLegalForm(int? id) => Update(query => query with { LegalForm = id ?? 0 });
-    private void SetUsersEnabled(bool? enabled) => Update(query => query with { ResponsibleEmployees = enabled == true ? query.ResponsibleEmployees ?? [] : null });
-    private void SetThemesEnabled(bool? enabled) => Update(query => query with
+        if (TypeLocked) return;
+        Update(query => query with { PersonType = enabled == true ? query.PersonType ?? query.InitialInt("PersonType", 7) : null });
+    }
+    private void SetTypeFlag(int flag, bool? selected)
     {
-        Themes = enabled == true ? query.Themes ?? [] : null,
-        SubThemes = enabled == true && query.SubThemes
-    });
-    private void SetSubThemes(bool? value) => Update(query => query with { SubThemes = value == true });
+        if (TypeLocked) return;
+        Update(query => query with { PersonType = Flag(query.PersonType, flag, selected) });
+    }
+    private void SetCheckEnabled(bool? enabled)
+    {
+        if (CheckLocked) return;
+        Update(query => query with { PersonCheck = enabled == true ? query.PersonCheck ?? query.InitialInt("PersonCheck", 3) : null });
+    }
+    private void SetCheckFlag(int flag, bool? selected)
+    {
+        if (CheckLocked) return;
+        Update(query => query with { PersonCheck = Flag(query.PersonCheck, flag, selected) });
+    }
+    private void SetProjectEnabled(bool? enabled)
+    {
+        if (Query.ProjectLocked) return;
+        Update(query => query with
+        {
+            BusinessProject = enabled == true ? query.BusinessProject ?? query.InitialInt("PersonBProject") : null,
+            AllBusinessProject = enabled == true ? query.AllBusinessProject ?? query.InitialInt("PersonAllBProject", 0) : null,
+            SubBusinessProject = enabled == true && (query.SubBusinessProject || query.InitialInt("PersonSubBProject", 0) == 1)
+        });
+    }
+    private void SetAllProjects(bool? all)
+    {
+        if (!Query.ProjectLocked) Update(query => query with { AllBusinessProject = all == true ? 1 : 0 });
+    }
+    private void SetProject(int? id)
+    {
+        if (!Query.ProjectLocked) Update(query => query with { BusinessProject = id });
+    }
+    private void SetSubProjects(bool? value)
+    {
+        if (!Query.ProjectLocked) Update(query => query with { SubBusinessProject = value == true });
+    }
+    private void SetAreaEnabled(bool? enabled)
+    {
+        if (AreaLocked) return;
+        Update(query => query with { Area = enabled == true ? query.Area ?? query.InitialInt("PersonArea", 0) : null });
+    }
+    private void SetArea(int? id)
+    {
+        if (!AreaLocked) Update(query => query with { Area = id ?? 0 });
+    }
+    private void SetLegalFormEnabled(bool? enabled)
+    {
+        if (LegalFormLocked) return;
+        Update(query => query with { LegalForm = enabled == true ? query.LegalForm ?? query.InitialInt("PersonOPForma", 0) : null });
+    }
+    private void SetLegalForm(int? id)
+    {
+        if (!LegalFormLocked) Update(query => query with { LegalForm = id ?? 0 });
+    }
+    private void SetUsersEnabled(bool? enabled)
+    {
+        if (UsersLocked) return;
+        Update(query => query with { ResponsibleEmployees = enabled == true ? query.ResponsibleEmployees ?? query.InitialIds("PersonUsers") ?? [] : null });
+    }
+    private void SetThemesEnabled(bool? enabled)
+    {
+        if (ThemesLocked) return;
+        Update(query => query with
+        {
+            Themes = enabled == true ? query.Themes ?? query.InitialIds("PersonThemes") ?? [] : null,
+            SubThemes = enabled == true && (query.SubThemes || query.InitialInt("PersonSubThemes", 0) == 1)
+        });
+    }
+    private void SetSubThemes(bool? value)
+    {
+        if (!SubThemesLocked) Update(query => query with { SubThemes = value == true });
+    }
 
     private async Task OpenEmployeesAsync()
     {
-        if (_openingEmployees || !UsersEnabled || _disposed) return;
+        if (_openingEmployees || !UsersEnabled || UsersLocked || _disposed) return;
         var address = Config["URI_user_search"];
         if (string.IsNullOrWhiteSpace(address))
         {
@@ -312,7 +373,7 @@ else
 
     private Task<ClaySelectReturnDecision> ApplyEmployeesAsync(JsonElement value, CancellationToken token)
     {
-        if (_disposed || !UsersEnabled || token.IsCancellationRequested)
+        if (_disposed || !UsersEnabled || UsersLocked || token.IsCancellationRequested)
             return Task.FromResult(ClaySelectReturnDecision.Stale);
         if (value.ValueKind != JsonValueKind.Array) return Task.FromResult(ClaySelectReturnDecision.Rejected);
         var choices = PersonDialogResult.ParseSelection(value.GetRawText());
@@ -326,7 +387,7 @@ else
 
     private async Task OpenThemesAsync()
     {
-        if (_openingThemes || !ThemesEnabled || _disposed) return;
+        if (_openingThemes || !ThemesEnabled || ThemesLocked || _disposed) return;
         var address = Config["URI_theme_search"];
         if (string.IsNullOrWhiteSpace(address))
         {
@@ -357,7 +418,7 @@ else
 
     private Task<ClaySelectReturnDecision> ApplyThemesAsync(JsonElement value, CancellationToken token)
     {
-        if (_disposed || !ThemesEnabled || token.IsCancellationRequested)
+        if (_disposed || !ThemesEnabled || ThemesLocked || token.IsCancellationRequested)
             return Task.FromResult(ClaySelectReturnDecision.Stale);
         if (value.ValueKind != JsonValueKind.Array) return Task.FromResult(ClaySelectReturnDecision.Rejected);
         var choices = PersonDialogResult.ParseSelection(value.GetRawText());
@@ -369,15 +430,17 @@ else
         return Task.FromResult(ClaySelectReturnDecision.Accepted);
     }
 
-    private void RemoveEmployee(int id) => Update(query => query with
+    private void RemoveEmployee(int id)
     {
-        ResponsibleEmployees = (query.ResponsibleEmployees ?? []).Where(item => item != id).ToArray()
-    });
+        if (UsersLocked) return;
+        Update(query => query with { ResponsibleEmployees = (query.ResponsibleEmployees ?? []).Where(item => item != id).ToArray() });
+    }
 
-    private void RemoveTheme(int id) => Update(query => query with
+    private void RemoveTheme(int id)
     {
-        Themes = (query.Themes ?? []).Where(item => item != id).ToArray()
-    });
+        if (ThemesLocked) return;
+        Update(query => query with { Themes = (query.Themes ?? []).Where(item => item != id).ToArray() });
+    }
 
     private string EmployeeName(int id) => _employeeNames.GetValueOrDefault(id) ?? $"#{id}";
     private string ThemeName(int id) => _themeNames.GetValueOrDefault(id) ?? $"#{id}";

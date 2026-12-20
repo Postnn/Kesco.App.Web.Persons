@@ -7,13 +7,23 @@ namespace Kesco.App.Web.Persons.Services;
 /// <summary>Входные условия поиска и признак явного execute.</summary>
 public sealed record PersonSearchRequest(PersonSearchQuery Query, bool Execute)
 {
+    private static readonly string[] FilterNames =
+    [
+        "Search", "PersonWhereSearch", "PersonHowSearch", "PersonType", "PersonCheck", "PersonBProject",
+        "PersonSubBProject", "PersonAllBProject", "PersonOPForma", "PersonArea", "PersonTUnion", "PersonLink",
+        "PersonLinkType", "PersonValidAt", "PersonValidAtTicks", "PersonForSend", "PersonAdvSearch",
+        "PersonEmployee", "PersonThemes", "PersonUsers", "PersonSubThemes"
+    ];
+
     /// <summary>Параметры, явно заданные в URL и имеющие приоритет над настройками.</summary>
     public IReadOnlySet<string> Supplied { get; init; } = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>Применяет сохранённые значения только к отсутствующим параметрам URL.</summary>
-    public PersonSearchRequest WithDefaults(PersonSearchQuery defaults) => this with
+    public PersonSearchRequest WithDefaults(PersonSearchQuery defaults)
     {
-        Query = Query with
+        var result = this with
+        {
+            Query = Query with
         {
             WhereSearch = Supplied.Contains("PersonWhereSearch") ? Query.WhereSearch : defaults.WhereSearch,
             HowSearch = Supplied.Contains("PersonHowSearch") ? Query.HowSearch : defaults.HowSearch,
@@ -33,15 +43,23 @@ public sealed record PersonSearchRequest(PersonSearchQuery Query, bool Execute)
             Employee = Supplied.Contains("PersonEmployee") ? Query.Employee : defaults.Employee,
             Themes = Supplied.Contains("PersonThemes") ? Query.Themes : defaults.Themes,
             ResponsibleEmployees = Supplied.Contains("PersonUsers") ? Query.ResponsibleEmployees : defaults.ResponsibleEmployees,
-            SubThemes = Supplied.Contains("PersonSubThemes") ? Query.SubThemes : defaults.SubThemes
-        }
-    };
+                SubThemes = Supplied.Contains("PersonSubThemes") ? Query.SubThemes : defaults.SubThemes
+            }
+        };
+        _ = result.Query.ToParameters();
+        return result;
+    }
 
     /// <summary>Разбирает поддерживаемые параметры legacy и фиксирует навязанные ограничения.</summary>
     public static PersonSearchRequest Parse(Uri address)
     {
         var values = QueryHelpers.ParseQuery(address.Query);
-        string? Text(string key) => values.TryGetValue(key, out var value) ? value.ToString() : null;
+        string? Text(string key)
+        {
+            if (!values.TryGetValue(key, out var value)) return null;
+            if (value.Count > 1) throw new FormatException($"Параметр {key} задан повторно.");
+            return value.ToString();
+        }
         int? Int(string key)
         {
             var text = Text(key);
@@ -50,19 +68,34 @@ public sealed record PersonSearchRequest(PersonSearchQuery Query, bool Execute)
             throw new FormatException($"Неверный параметр {key}.");
         }
         int RequiredInt(string key, int fallback) => Int(key) ?? fallback;
+        bool Flag(string key) => Int(key) switch
+        {
+            null or 0 => false,
+            1 => true,
+            _ => throw new FormatException($"Неверный параметр {key}.")
+        };
         IReadOnlyList<int>? Ids(string key)
         {
             if (!values.ContainsKey(key)) return null;
             var text = Text(key);
+            if (string.IsNullOrEmpty(text)) return null;
             if (string.IsNullOrWhiteSpace(text)) return [];
             return text.Split(',').Select(item => int.TryParse(item, NumberStyles.None, CultureInfo.InvariantCulture, out var id) && id > 0
                 ? id : throw new FormatException($"Неверный параметр {key}.")).ToArray();
         }
-        var validAt = Text("PersonValidAtTicks") is { Length: > 0 } ticks
-            ? long.TryParse(ticks, NumberStyles.None, CultureInfo.InvariantCulture, out var value)
-                ? new DateTime(1970, 1, 1).AddTicks(value)
-                : throw new FormatException("Неверная календарная дата.")
-            : PersonSearchQuery.ParseDate(Text("PersonValidAt"));
+        var ticksText = Text("PersonValidAtTicks");
+        var dateText = Text("PersonValidAt");
+        if (!string.IsNullOrEmpty(ticksText) && !string.IsNullOrEmpty(dateText))
+            throw new FormatException("Календарная дата задана двумя конфликтующими способами.");
+        DateTime? validAt;
+        if (!string.IsNullOrEmpty(ticksText))
+        {
+            if (!long.TryParse(ticksText, NumberStyles.None, CultureInfo.InvariantCulture, out var ticks))
+                throw new FormatException("Неверная календарная дата.");
+            try { validAt = new DateTime(1970, 1, 1).AddTicks(ticks).Date; }
+            catch (ArgumentOutOfRangeException) { throw new FormatException("Неверная календарная дата."); }
+        }
+        else validAt = PersonSearchQuery.ParseDate(dateText);
         var query = new PersonSearchQuery
         {
             Search = Text("Search"),
@@ -71,7 +104,7 @@ public sealed record PersonSearchRequest(PersonSearchQuery Query, bool Execute)
             PersonType = Int("PersonType"),
             PersonCheck = Int("PersonCheck"),
             BusinessProject = Int("PersonBProject"),
-            SubBusinessProject = Int("PersonSubBProject") == 1,
+            SubBusinessProject = Flag("PersonSubBProject"),
             AllBusinessProject = Int("PersonAllBProject"),
             LegalForm = Int("PersonOPForma"),
             Area = Int("PersonArea"),
@@ -84,15 +117,20 @@ public sealed record PersonSearchRequest(PersonSearchQuery Query, bool Execute)
             Employee = Int("PersonEmployee"),
             Themes = Ids("PersonThemes"),
             ResponsibleEmployees = Ids("PersonUsers"),
-            SubThemes = Int("PersonSubThemes") == 1,
-            WhereSearchLocked = values.ContainsKey("PersonWhereSearch"),
-            ProjectLocked = values.ContainsKey("PersonBProject") || values.ContainsKey("PersonSubBProject") ||
-                values.ContainsKey("PersonAllBProject")
+            SubThemes = Flag("PersonSubThemes"),
+            WhereSearchLocked = !string.IsNullOrEmpty(Text("PersonWhereSearch")),
+            ProjectLocked = !string.IsNullOrEmpty(Text("PersonBProject")) ||
+                !string.IsNullOrEmpty(Text("PersonSubBProject")) || !string.IsNullOrEmpty(Text("PersonAllBProject")),
+            LockedFilters = FilterNames.Where(name => !string.IsNullOrEmpty(Text(name)))
+                .ToHashSet(StringComparer.OrdinalIgnoreCase),
+            InitialValues = FilterNames.Where(name => Text("_" + name) is not null)
+                .ToDictionary(name => name, name => Text("_" + name)!, StringComparer.OrdinalIgnoreCase)
         };
         _ = query.ToParameters();
         return new(query, Int("execute") > 0)
         {
-            Supplied = values.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase)
+            Supplied = values.Keys.Concat(FilterNames.Where(name => values.ContainsKey("_" + name)))
+                .ToHashSet(StringComparer.OrdinalIgnoreCase)
         };
     }
 }
