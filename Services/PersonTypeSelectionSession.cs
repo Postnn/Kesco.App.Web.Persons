@@ -1,4 +1,5 @@
 using Clayzor.Lib.DALC;
+using Clayzor.Lib.Entities.Persons;
 using Clayzor.Lib.Entities.PersonTypes;
 
 namespace Kesco.App.Web.Persons.Services;
@@ -9,6 +10,7 @@ public sealed class PersonTypeSelectionSession : IDisposable
     private readonly DbManager _db;
     private readonly PersonTypeLookup _lookup;
     private long _version;
+    private int _saving;
     private bool _disposed;
 
     /// <summary>Создаёт координатор на существующем подключении DS_person.</summary>
@@ -26,6 +28,9 @@ public sealed class PersonTypeSelectionSession : IDisposable
 
     /// <summary>Темы, требующие уточнения; их наличие блокирует применение плана.</summary>
     public IReadOnlyList<int> ThemesToClarify { get; private set; } = [];
+
+    /// <summary>Выполняется операция записи; повторный запуск отклоняется.</summary>
+    public bool Saving => _saving != 0;
 
     /// <summary>Задаёт исходные ID без чтения и без автоприсвоения.</summary>
     public void Initialize(IEnumerable<int> ids)
@@ -76,6 +81,27 @@ public sealed class PersonTypeSelectionSession : IDisposable
         if (!Live(version)) return false;
         var plan = PersonTypeSelection.Confirm(current, themeId, typeIds, available);
         return Apply(plan, version, originalIds.Except(current.Select(row => row.Id)).ToArray());
+    }
+
+    /// <summary>Выполняет одну запись и после успеха обновляет только нужную секцию; Saving всегда снимается.</summary>
+    public async Task<PersonTypeSaveStatus> SaveAsync(int sectionId,
+        Func<CancellationToken, Task<PersonTypeSaveStatus>> write,
+        Func<int, CancellationToken, Task> refresh, CancellationToken token = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (sectionId <= 0) throw new ArgumentOutOfRangeException(nameof(sectionId));
+        if (Interlocked.CompareExchange(ref _saving, 1, 0) != 0) return PersonTypeSaveStatus.Conflict;
+        try
+        {
+            var result = await write(token);
+            if (result is PersonTypeSaveStatus.Saved or PersonTypeSaveStatus.NoChanges)
+                await refresh(sectionId, token);
+            return result;
+        }
+        finally
+        {
+            Volatile.Write(ref _saving, 0);
+        }
     }
 
     /// <summary>Отменяет уточнение и ожидающие чтения, сохраняя подтверждённый состав.</summary>
