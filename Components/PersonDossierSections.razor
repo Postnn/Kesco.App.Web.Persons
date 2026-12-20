@@ -115,7 +115,7 @@ else
                         {
                             <MudAlert Severity="Severity.Info">Неподдерживаемое представление: @definition.ViewName</MudAlert>
                         }
-                        else if (state.Data.Rows.Count == 0)
+                        else if (state.Data.Rows.Count == 0 && definition.ViewName != "Contacts")
                         {
                             <span>Нет данных.</span>
                         }
@@ -175,6 +175,49 @@ else
                                     </div>
                                 }
                                 firstGroup = false;
+                            }
+                        }
+                        else if (definition.ViewName == "Contacts")
+                        {
+                            <div>
+                                <ClayToolbarButton Options="_actualContact" Disabled="@(state.AccessLevel <= PersonAccessLevel.None || _savingActual)"
+                                                   OnClick="@(() => ConfirmActualAsync(definition))" />
+                                @if (state.Data.ActualContact is null || !state.Data.ActualContact.ChangedBy.HasValue)
+                                {
+                                    <MudText Inline="true">Актуальность контактов не подтверждалась.</MudText>
+                                }
+                                else
+                                {
+                                    <MudText Inline="true">Подтвердил: @state.Data.ActualContact.ChangedByName</MudText>
+                                    <ClayLocalTime Value="state.Data.ActualContact.ChangedAt" />
+                                }
+                            </div>
+                            @foreach (var group in state.Data.Rows.GroupBy(row => DisplayText(row.Caption)))
+                            {
+                                var firstInGroup = true;
+                                @foreach (var row in group)
+                                {
+                                    <div>
+                                        @if (firstInGroup && !string.IsNullOrWhiteSpace(group.Key))
+                                        {
+                                            <MudText Typo="Typo.body2">@group.Key:</MudText>
+                                        }
+                                        <ClayButton Icon="@Icons.Material.Filled.Edit" Text="Изменить контакт"
+                                                    Disabled="@(!PersonAccessPolicy.CanEditContact(state.AccessLevel, state.Available, row.ChangedBy, CurrentUser.Id) || _savingActual)"
+                                                    OnClick="@(() => EditPropsAsync(definition, row))" />
+                                        <MudText Inline="true">@ContactText(row).Text</MudText>
+                                        @if (!string.IsNullOrWhiteSpace(ContactText(row).Phone))
+                                        {
+                                            <MudText Inline="true" Class="mud-text-secondary">Телефон: @ContactText(row).Phone</MudText>
+                                        }
+                                        <MudText Inline="true">@DisplayText(row.Field)</MudText>
+                                        @if (_showChanges && (row.ChangedByName is not null || row.ChangedAt.HasValue))
+                                        {
+                                            <MudText Typo="Typo.body2">Изменил: @row.ChangedByName <ClayLocalTime Value="row.ChangedAt" /></MudText>
+                                        }
+                                    </div>
+                                    firstInGroup = false;
+                                }
                             }
                         }
                         else if (definition.ViewName == "ResponsibleEmpls")
@@ -302,6 +345,7 @@ else
     private static readonly ClayToolbarButtonOptions PersonMenuOptions = new() { Text = "Лицо" };
     private static readonly ClayToolbarButtonOptions AddMenuOptions = new() { Text = "Добавить к лицу" };
     private static readonly ClayToolbarButtonOptions ViewMenuOptions = new() { Text = "Вид" };
+    private static readonly ClayToolbarButtonOptions _actualContact = new() { Text = "Подтвердить актуальность контактов", Icon = Icons.Material.Filled.Check };
     private static readonly HashSet<string> KnownViews = new(StringComparer.Ordinal)
     {
         "DefaultSectionView", "Info", "ResponsibleEmpls", "Contacts", "Props", "PersonTypes",
@@ -332,6 +376,7 @@ else
     private bool _openingResource;
     private bool _openingResponsibles;
     private bool _savingResponsible;
+    private bool _savingActual;
     private long _responsibleVersion;
     private IReadOnlyList<PersonMenuItem> _items = [];
 
@@ -361,6 +406,7 @@ else
     [Inject] private ClaySelectAdvancedSearchService AdvancedSearch { get; set; } = null!;
     [Inject] private IJSRuntime JS { get; set; } = null!;
     [Inject] private AuthenticationStateProvider Auth { get; set; } = null!;
+    [Inject] private IDialogService Dialogs { get; set; } = null!;
     [Inject(Key = "DS_user")] private DbManager Users { get; set; } = null!;
 
     /// <inheritdoc />
@@ -710,6 +756,47 @@ else
         await RefreshAsync(sectionId);
         return ClaySelectReturnDecision.Accepted;
     }
+
+    private static (string Text, string Phone) ContactText(PersonDossierContextRow row)
+    {
+        var text = row.LinkText ?? "";
+        if (row.Order is < 20 or > 39) return (DisplayText(text), "");
+        var parts = text.Split('\u001F');
+        return parts.Length > 1 ? (DisplayText(parts[0]), DisplayText(parts[1])) : (DisplayText(text), "");
+    }
+
+    private async Task ConfirmActualAsync(PersonDossierSection definition)
+    {
+        if (_savingActual || _disposed || !CanReadCurrent(definition.Id)) return;
+        _savingActual = true;
+        try
+        {
+            var parameters = new DialogParameters<ConfirmDialog>();
+            parameters.Add(x => x.Title, "Актуальность контактов");
+            parameters.Add(x => x.Message, $"Подтвердить актуальность контактов лица {PersonId}?");
+            parameters.Add(x => x.ConfirmText, "Подтвердить");
+            parameters.Add(x => x.CancelText, "Отмена");
+            var dialog = await Dialogs.ShowAsync<ConfirmDialog>("Актуальность контактов", parameters);
+            if ((await dialog.Result).Canceled || _disposed) return;
+            if (!await RefreshCurrentUserAsync()) return;
+            if (await ContactActualData.ConfirmAsync(Persons, PersonId, CurrentUser.Id, _lifetime.Token))
+            {
+                await RefreshAsync(definition.Id);
+                if (!_disposed) Snackbar.Add("Актуальность контактов подтверждена.", Severity.Success);
+            }
+        }
+        catch (SqlException)
+        {
+            if (!_disposed) Snackbar.Add("Не удалось подтвердить актуальность контактов.", Severity.Error);
+        }
+        finally
+        {
+            _savingActual = false;
+        }
+    }
+
+    private bool CanReadCurrent(int sectionId) => _states.SingleOrDefault(item => item.Data.Definition.Id == sectionId)
+        is { Available: true, AccessLevel: > PersonAccessLevel.None };
 
     private string? EmployeeLink(int employeeId) => string.IsNullOrWhiteSpace(Config["URI_user_form"])
         ? null
