@@ -157,9 +157,9 @@ public sealed class PersonSearchSession : IDisposable
             _executedQuery = query;
         }
         catch (OperationCanceledException) when (pending.IsCancellationRequested) { }
-        catch (SqlException) when (!_disposed && version == _version)
+        catch (SqlException)
         {
-            Failed = true;
+            if (!_disposed && version == _version) Failed = true;
         }
         finally
         {

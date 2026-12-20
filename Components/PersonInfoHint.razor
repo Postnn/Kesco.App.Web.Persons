@@ -84,7 +84,10 @@
         if (_personId == PersonId) return;
         _personId = PersonId;
         _version++;
-        _pending?.Cancel();
+        var pending = _pending;
+        _pending = null;
+        pending?.Cancel();
+        pending?.Dispose();
         _info = null;
         _loading = false;
         _loaded = false;
@@ -99,17 +102,18 @@
         _pending?.Cancel();
         _pending?.Dispose();
         _pending = new();
+        var pending = _pending;
         _loading = true;
         _loadFailed = false;
         _logoUnavailable = false;
         try
         {
-            var info = await PersonInfoData.ReadAsync(PersonsDb, UsersDb, PersonId, _pending.Token);
+            var info = await PersonInfoData.ReadAsync(PersonsDb, UsersDb, PersonId, pending.Token);
             if (version != _version) return;
             _info = info;
             _loaded = true;
         }
-        catch (OperationCanceledException) when (_pending.IsCancellationRequested) { }
+        catch (OperationCanceledException) when (pending.IsCancellationRequested) { }
         catch (SqlException)
         {
             if (version == _version)
@@ -120,7 +124,12 @@
         }
         finally
         {
-            if (version == _version) _loading = false;
+            if (version == _version)
+            {
+                _loading = false;
+                if (ReferenceEquals(_pending, pending)) _pending = null;
+            }
+            pending.Dispose();
         }
     }
 

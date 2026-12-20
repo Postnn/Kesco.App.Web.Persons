@@ -170,6 +170,10 @@ else
     private bool _loading = true;
     private bool _openingEmployees;
     private bool _openingThemes;
+    private bool _observedUsersEnabled;
+    private bool _observedThemesEnabled;
+    private long _employeesVersion;
+    private long _themesVersion;
     private bool _disposed;
 
     /// <summary>Состояние и условия текущего поиска.</summary>
@@ -255,6 +259,16 @@ else
 
     private void SyncOptions()
     {
+        if (_observedUsersEnabled != UsersEnabled)
+        {
+            _observedUsersEnabled = UsersEnabled;
+            _employeesVersion++;
+        }
+        if (_observedThemesEnabled != ThemesEnabled)
+        {
+            _observedThemesEnabled = ThemesEnabled;
+            _themesVersion++;
+        }
         _visibleLegalForms = LegalForms.ToArray();
         _projectOptions.Disabled = Query.ProjectLocked || !ProjectEnabled || Query.AllBusinessProject == 1;
         _countryOptions.Disabled = AreaLocked || !AreaEnabled;
@@ -351,13 +365,15 @@ else
         }
 
         _openingEmployees = true;
+        var version = _employeesVersion;
         try
         {
             address = QueryHelpers.AddQueryString(address, "selectedid", string.Join(',', Query.ResponsibleEmployees ?? []));
             address = QueryHelpers.AddQueryString(address, "returnFormat", "items");
             await AdvancedSearch.OpenRecoverableAsync(address, true, Guid.NewGuid().ToString("N"),
-                token => Task.FromResult(!_disposed && UsersEnabled),
-                (_, _) => Task.CompletedTask, ApplyEmployeesAsync, _lifetime.Token);
+                token => Task.FromResult(!_disposed && UsersEnabled && !UsersLocked && version == _employeesVersion),
+                (_, _) => Task.CompletedTask,
+                (value, token) => ApplyEmployeesAsync(value, token, version), _lifetime.Token);
         }
         catch (OperationCanceledException) when (_disposed) { }
         catch (Exception error) when (error is JSException or InvalidOperationException or ArgumentException)
@@ -371,9 +387,9 @@ else
         }
     }
 
-    private Task<ClaySelectReturnDecision> ApplyEmployeesAsync(JsonElement value, CancellationToken token)
+    private Task<ClaySelectReturnDecision> ApplyEmployeesAsync(JsonElement value, CancellationToken token, long version)
     {
-        if (_disposed || !UsersEnabled || UsersLocked || token.IsCancellationRequested)
+        if (_disposed || !UsersEnabled || UsersLocked || version != _employeesVersion || token.IsCancellationRequested)
             return Task.FromResult(ClaySelectReturnDecision.Stale);
         if (value.ValueKind != JsonValueKind.Array) return Task.FromResult(ClaySelectReturnDecision.Rejected);
         var choices = PersonDialogResult.ParseSelection(value.GetRawText());
@@ -396,13 +412,15 @@ else
         }
 
         _openingThemes = true;
+        var version = _themesVersion;
         try
         {
             address = QueryHelpers.AddQueryString(address, "selectedid", string.Join(',', Query.Themes ?? []));
             address = QueryHelpers.AddQueryString(address, "returnFormat", "items");
             await AdvancedSearch.OpenRecoverableAsync(address, true, Guid.NewGuid().ToString("N"),
-                token => Task.FromResult(!_disposed && ThemesEnabled),
-                (_, _) => Task.CompletedTask, ApplyThemesAsync, _lifetime.Token);
+                token => Task.FromResult(!_disposed && ThemesEnabled && !ThemesLocked && version == _themesVersion),
+                (_, _) => Task.CompletedTask,
+                (value, token) => ApplyThemesAsync(value, token, version), _lifetime.Token);
         }
         catch (OperationCanceledException) when (_disposed) { }
         catch (Exception error) when (error is JSException or InvalidOperationException or ArgumentException)
@@ -416,9 +434,9 @@ else
         }
     }
 
-    private Task<ClaySelectReturnDecision> ApplyThemesAsync(JsonElement value, CancellationToken token)
+    private Task<ClaySelectReturnDecision> ApplyThemesAsync(JsonElement value, CancellationToken token, long version)
     {
-        if (_disposed || !ThemesEnabled || ThemesLocked || token.IsCancellationRequested)
+        if (_disposed || !ThemesEnabled || ThemesLocked || version != _themesVersion || token.IsCancellationRequested)
             return Task.FromResult(ClaySelectReturnDecision.Stale);
         if (value.ValueKind != JsonValueKind.Array) return Task.FromResult(ClaySelectReturnDecision.Rejected);
         var choices = PersonDialogResult.ParseSelection(value.GetRawText());
