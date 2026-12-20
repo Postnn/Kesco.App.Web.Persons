@@ -71,6 +71,10 @@
                         @if (_search.HasQuery)
                         {
                             <section class="clay-search-matches" aria-label="Результаты поиска">
+                                @if (_entry?.DeliveryError is { } deliveryError)
+                                {
+                                    <ClayAlert Severity="Severity.Warning" Message="@deliveryError" />
+                                }
                                 @if (_search.Failed)
                                 {
                                     <div class="clay-search-summary">Поиск не выполнен. Подробности ошибки приведены выше.</div>
@@ -143,7 +147,7 @@
     private RenderFragment<PersonSearchRow>? ResultActions => _entry?.Return == PersonReturnMode.Browse
         ? null
         : row => @<ClayButton Icon="@Icons.Material.Filled.ArrowBack" Text="Выбрать"
-                             Disabled="_returning" OnClick="@(() => ReturnAsync(row))" />;
+                             Disabled="@(_returning || _entry?.CanDeliver == false)" OnClick="@(() => ReturnAsync(row))" />;
 
     /// <inheritdoc />
     protected override void OnInitialized() => Navigation.LocationChanged += LocationChanged;
@@ -324,14 +328,27 @@
     private async Task ReturnAsync(PersonSearchRow row)
     {
         if (_entry?.Return == PersonReturnMode.Browse || _returning || _disposed) return;
+        if (!_entry.CanDeliver)
+        {
+            Snackbar.Add(_entry.DeliveryError ?? "Канал передачи результата недоступен.", Severity.Error);
+            return;
+        }
         _returning = true;
         try
         {
+            if (!await PersonSearchData.CanSelectAsync(Db, _search.SelectionQuery, row.Id, _lifetime.Token))
+            {
+                _returning = false;
+                Snackbar.Add("Выбранное лицо уже не соответствует условиям или недоступно. Обновите поиск.", Severity.Warning);
+                return;
+            }
             var choice = new PersonChoice(row.Id, row.Name);
-            var sent = _entry!.Return switch
+            var sent = _entry.Return switch
             {
                 PersonReturnMode.Clay => await JS.InvokeAsync<bool>("claySelectAdvancedSearch.returnValue",
-                    _lifetime.Token, _requestId, row.Id),
+                    _lifetime.Token, _requestId, _entry.ReturnFormat == "items"
+                        ? new[] { new { value = row.Id, label = row.Name } }
+                        : row.Id),
                 PersonReturnMode.Mvc => await ClayDialogResult.ReturnAsync(JS, Navigation, Config,
                     new[] { new { value = row.Id.ToString(CultureInfo.InvariantCulture), label = choice.Label } }, false),
                 _ => await ClayDialogResult.ReturnAsync(JS, Navigation, Config,
@@ -344,6 +361,11 @@
             }
         }
         catch (OperationCanceledException) when (_disposed) { }
+        catch (SqlException)
+        {
+            _returning = false;
+            Snackbar.Add("Не удалось проверить выбранное лицо. Подробности ошибки приведены выше.", Severity.Error);
+        }
         catch (JSException)
         {
             _returning = false;
@@ -362,10 +384,17 @@
     private async Task CancelAsync()
     {
         if (_entry?.Return == PersonReturnMode.Browse || _returning) return;
-        if (_entry!.Return == PersonReturnMode.Clay)
-            await JS.InvokeVoidAsync("claySelectAdvancedSearch.close", _lifetime.Token);
-        else
-            await ClayDialogResult.ReturnAsync(JS, Navigation, Config, 0, false);
+        try
+        {
+            if (_entry!.Return == PersonReturnMode.Clay)
+                await JS.InvokeVoidAsync("claySelectAdvancedSearch.close", _lifetime.Token);
+            else
+                await ClayDialogResult.ReturnAsync(JS, Navigation, Config, 0, false);
+        }
+        catch (Exception error) when (error is JSException or JSDisconnectedException or InvalidOperationException)
+        {
+            if (!_disposed) Snackbar.Add("Не удалось закрыть форму выбора. Повторите отмену.", Severity.Warning);
+        }
     }
 
     /// <inheritdoc />

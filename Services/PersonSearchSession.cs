@@ -15,6 +15,9 @@ public sealed class PersonSearchSession : IDisposable
     /// <summary>Текущие условия, включая неизменяемые внешние ограничения.</summary>
     public PersonSearchQuery Query { get; private set; } = new();
 
+    /// <summary>Последний выполненный фильтр для проверки выбора; до поиска — текущий.</summary>
+    public PersonSearchQuery SelectionQuery => _executedQuery ?? Query;
+
     /// <summary>Строки текущей страницы.</summary>
     public IReadOnlyList<PersonSearchRow> Rows { get; private set; } = [];
 

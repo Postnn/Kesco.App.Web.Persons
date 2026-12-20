@@ -20,13 +20,25 @@ public enum PersonReturnMode
 
 /// <summary>Типизированные параметры окна Persons без исполняемого клиентского кода.</summary>
 public sealed record PersonDialogEntry(int Clid, string Control, PersonReturnMode Return,
-    string? CallbackKey, string? CallbackUrl, int? SectionId, string Title, int[] SelectedIds)
+    string? CallbackKey, string? CallbackUrl, int? SectionId, string Title, int[] SelectedIds, string? ReturnFormat = null)
 {
+    /// <summary>Причина, по которой выбор нельзя доставить вызывающей форме.</summary>
+    public string? DeliveryError => Return is PersonReturnMode.Browse or PersonReturnMode.Clay ? null :
+        string.IsNullOrWhiteSpace(CallbackUrl) && string.IsNullOrWhiteSpace(CallbackKey)
+            ? "Для этого вызова не задан канал передачи результата." : null;
+
+    /// <summary>Разрешён ли возврат значения без подмены его простым закрытием.</summary>
+    public bool CanDeliver => Return != PersonReturnMode.Browse && DeliveryError is null;
     /// <summary>Разбирает параметры страницы и отклоняет конфликтующие режимы.</summary>
     public static PersonDialogEntry Parse(Uri address, IConfiguration config)
     {
         var query = QueryHelpers.ParseQuery(address.Query);
-        string? Read(string key) => query.TryGetValue(key, out var value) ? value.ToString() : null;
+        string? Read(string key)
+        {
+            if (!query.TryGetValue(key, out var value)) return null;
+            if (value.Count > 1) throw new FormatException($"Параметр {key} задан повторно.");
+            return value.ToString();
+        }
         if (!int.TryParse(Read("clid") ?? "0", NumberStyles.None, CultureInfo.InvariantCulture, out var clid))
             throw new FormatException("Неверный код клиента.");
         int? section = Read("sectionId") is { Length: > 0 } value
@@ -34,7 +46,13 @@ public sealed record PersonDialogEntry(int Clid, string Control, PersonReturnMod
                 ? parsed : throw new FormatException("Неверный раздел досье.")
             : null;
         var control = Read("control") ?? "";
-        var mode = Read("return") ?? (query.ContainsKey("requestId") ? "1" : "0");
+        var returnFormat = Read("returnFormat");
+        if (returnFormat is not null && returnFormat != "items")
+            throw new FormatException("Неподдерживаемый формат возврата лица.");
+        if (Read("returnAck") is not (null or "1")) throw new FormatException("Неверный режим подтверждения возврата.");
+        if (!query.ContainsKey("return") && (query.ContainsKey("requestId") || query.ContainsKey("returnOrigin") || returnFormat is not null))
+            throw new FormatException("Режим возврата не задан явно.");
+        var mode = Read("return") ?? "0";
         var result = mode switch
         {
             "0" when control.Length == 0 => PersonReturnMode.Browse,
@@ -43,6 +61,12 @@ public sealed record PersonDialogEntry(int Clid, string Control, PersonReturnMod
             "1" => PersonReturnMode.Legacy,
             _ => throw new FormatException("Неверный или конфликтующий режим возврата лица.")
         };
+        if (result != PersonReturnMode.Clay && returnFormat is not null)
+            throw new FormatException("returnFormat=items поддерживается только для адресного вызова Clay.");
+        if (result == PersonReturnMode.Clay && (!string.IsNullOrEmpty(Read("callbackUrl")) || !string.IsNullOrEmpty(Read("callbackKey"))))
+            throw new FormatException("Смешаны несовместимые способы возврата.");
+        if (result == PersonReturnMode.Browse && (query.ContainsKey("requestId") || query.ContainsKey("returnOrigin") || returnFormat is not null))
+            throw new FormatException("Режим просмотра конфликтует с параметрами возврата.");
         if (Read("mvc") is not (null or "1" or "4")) throw new FormatException("Неверный режим MVC.");
         var ids = Read("ids") is { Length: > 0 } list
             ? list.Split(',', StringSplitOptions.TrimEntries).Select(id =>
@@ -57,7 +81,7 @@ public sealed record PersonDialogEntry(int Clid, string Control, PersonReturnMod
                 !ClayReturnOrigins.Allows(address, origin, ClayReturnOrigins.For(config, "Persons")))
                 throw new FormatException("Не подтверждён адрес вызывающего окна.");
         }
-        return new(clid, control, result, Read("callbackKey"), Read("callbackUrl"), section, Read("title") ?? "", ids);
+        return new(clid, control, result, Read("callbackKey"), Read("callbackUrl"), section, Read("title") ?? "", ids, returnFormat);
     }
 
     /// <summary>Принимает Start только для локального Search и отклоняет внешний callback.</summary>
