@@ -91,8 +91,6 @@ public static class PersonDossierLinks
         }
         if (!string.IsNullOrWhiteSpace(error) || string.IsNullOrWhiteSpace(address)) return new(null, error ?? "Адрес не задан.");
         var targetPath = new Uri(address).AbsolutePath;
-        if (targetPath.EndsWith("/store.aspx", StringComparison.OrdinalIgnoreCase))
-            return new(null, "Отдельный возврат Store.aspx будет подключён вместе с редактором на этапе P15.");
         if (targetPath.EndsWith("/card.aspx", StringComparison.OrdinalIgnoreCase))
             return new(null, "Промежуточный выбор периода Card.aspx будет подключён вместе с редактором реквизитов.");
 

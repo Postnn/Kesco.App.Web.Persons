@@ -171,6 +171,58 @@ else
                                 firstGroup = false;
                             }
                         }
+                        else if (definition.ViewName == "Stores")
+                        {
+                            var editor = ExternalEditorLink(definition);
+                            @foreach (var group in state.Data.Rows.GroupBy(row => row.Caption))
+                            {
+                                var firstInGroup = true;
+                                @foreach (var row in group)
+                                {
+                                    <div>
+                                        @if (firstInGroup && !string.IsNullOrWhiteSpace(group.Key))
+                                        {
+                                            <MudText Typo="Typo.body2">@DisplayText(group.Key)</MudText>
+                                        }
+                                        <ClayButton Icon="@Icons.Material.Filled.Edit" Text="@(editor.Available ? "Изменить запись" : editor.Error ?? "Редактор недоступен")"
+                                                    Disabled="@(!state.Available || !editor.Available)" OnClick="@(() => EditExternalAsync(definition, row))" />
+                                        @if (row.Link > 0 && !string.IsNullOrWhiteSpace(row.LinkText))
+                                        {
+                                            <PersonInfoHint PersonId="row.Link">
+                                                <MudLink Href="@PersonLink(row.Link)">@DisplayText(row.LinkText)</MudLink>
+                                            </PersonInfoHint>
+                                        }
+                                        <MudText Inline="true">@DisplayText(row.Field)</MudText>
+                                        @foreach (var resource in PersonResourceReferenceParser.Read(row.Field))
+                                        {
+                                            <ClayButton Icon="@Icons.Material.Filled.Link" Text="@($"Открыть ресурс: {resource.Caption}")"
+                                                        Disabled="_openingResource" OnClick="@(() => OpenResourceAsync(resource.Id))" />
+                                        }
+                                        @if (_showChanges && (row.ChangedByName is not null || row.ChangedAt.HasValue))
+                                        {
+                                            <MudText Typo="Typo.body2">Изменил: @row.ChangedByName <ClayLocalTime Value="row.ChangedAt" /></MudText>
+                                        }
+                                    </div>
+                                    firstInGroup = false;
+                                }
+                            }
+                        }
+                        else if (definition.ViewName == "CertificateNP")
+                        {
+                            var editor = ExternalEditorLink(definition);
+                            @foreach (var row in state.Data.Rows)
+                            {
+                                <div>
+                                    <ClayButton Icon="@Icons.Material.Filled.Edit" Text="@(editor.Available ? "Изменить запись" : editor.Error ?? "Редактор недоступен")"
+                                                Disabled="@(!state.Available || !editor.Available)" OnClick="@(() => EditExternalAsync(definition, row))" />
+                                    <MudText Inline="true">@DisplayText(row.Field)</MudText>
+                                    @if (_showChanges && (row.ChangedByName is not null || row.ChangedAt.HasValue))
+                                    {
+                                        <MudText Typo="Typo.body2">Изменил: @row.ChangedByName <ClayLocalTime Value="row.ChangedAt" /></MudText>
+                                    }
+                                </div>
+                            }
+                        }
                         else
                         {
                             @foreach (var row in state.Data.Rows)
@@ -570,6 +622,39 @@ else
         address = QueryHelpers.AddQueryString(address, "return", "1");
         address = QueryHelpers.AddQueryString(address, "returnFormat", "items");
         await OpenAsync(address, ApplyChangeAsync);
+    }
+
+    private string PersonLink(int id) => Navigation.ToAbsoluteUri($"Dossier.aspx?id={id}").AbsoluteUri;
+
+    private PersonDossierLink ExternalEditorLink(PersonDossierSection definition) =>
+        PersonDossierLinks.Resolve(definition.EditForm ?? definition.FormUrl, definition.UrlParameters,
+            definition.Id, PersonId, PersonType, Config, new Uri(Navigation.BaseUri));
+
+    private async Task EditExternalAsync(PersonDossierSection definition, PersonDossierContextRow row)
+    {
+        var state = _states.SingleOrDefault(item => item.Data.Definition.Id == definition.Id);
+        if (state is not { Available: true }) return;
+        var link = ExternalEditorLink(definition);
+        if (!link.Available)
+        {
+            Snackbar.Add(link.Error ?? "Редактор не настроен.", Severity.Error);
+            return;
+        }
+        var address = QueryHelpers.AddQueryString(link.Address!, "id", row.Id.ToString());
+        address = QueryHelpers.AddQueryString(address, "sectionId", definition.Id.ToString());
+        if (HideOldVersion) address = QueryHelpers.AddQueryString(address, "hideOldVer", "true");
+        address = QueryHelpers.AddQueryString(address, "return", "1");
+        address = QueryHelpers.AddQueryString(address, "returnFormat", "items");
+        await OpenAsync(address, (value, token) => ApplySectionChangeAsync(definition.Id, value, token));
+    }
+
+    private async Task<ClaySelectReturnDecision> ApplySectionChangeAsync(int sectionId, JsonElement value,
+        CancellationToken token)
+    {
+        if (_disposed || token.IsCancellationRequested) return ClaySelectReturnDecision.Stale;
+        if (PersonDialogResult.ParseSelection(value.GetRawText()).Count == 0) return ClaySelectReturnDecision.Rejected;
+        await RefreshAsync(sectionId);
+        return ClaySelectReturnDecision.Accepted;
     }
 
     private PersonDossierLink ConfiguredLink(string key) => string.IsNullOrWhiteSpace(Config[key])
