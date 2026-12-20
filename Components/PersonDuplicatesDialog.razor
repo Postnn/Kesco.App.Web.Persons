@@ -1,0 +1,86 @@
+@using Clayzor.Lib.Entities.Inventory
+@using Clayzor.Lib.Entities.Persons
+
+<MudDialog>
+    <TitleContent><MudText Typo="Typo.h6">Найдены совпадения лиц</MudText></TitleContent>
+    <DialogContent>
+        <MudText Class="mb-2">Вернитесь к правке, выберите существующее лицо или подтвердите текущий набор. Выбор существующего лица не сохраняет редактор.</MudText>
+        <ClayGrid TEntity="PersonDuplicateGroup" Items="_groups" Options="_grid">
+            <ColumnDefs>
+                <ClayColumnDef ColumnId="1" SqlName="PersonId" DisplayName="Код" />
+                <ClayColumnDef ColumnId="2" SqlName="Nickname" DisplayName="Лицо" />
+                <ClayColumnDef ColumnId="3" SqlName="Issues" DisplayName="Совпадения" />
+                <ClayColumnDef ColumnId="4" SqlName="Choice" DisplayName="Выбор" />
+            </ColumnDefs>
+            <Columns>
+                <ClayColumn TEntity="PersonDuplicateGroup" ColumnId="1" TextSelector="@(row => row.PersonId.ToString())" />
+                <ClayColumn TEntity="PersonDuplicateGroup" ColumnId="2" TextSelector="@(row => row.Nickname)" />
+                <ClayColumn TEntity="PersonDuplicateGroup" ColumnId="3" TextSelector="@Fields" />
+                <ClayColumn TEntity="PersonDuplicateGroup" ColumnId="4">
+                    <CellTemplate>
+                        <ClayToolbarButton Options="_choose" Disabled="@(!context.Item.CanOpen || _finished)" OnClick="@(() => Choose(context.Item))" />
+                    </CellTemplate>
+                </ClayColumn>
+            </Columns>
+        </ClayGrid>
+    </DialogContent>
+    <DialogActions>
+        <ClayToolbarButton Options="_edit" Disabled="_finished" OnClick="Cancel" />
+        <ClayToolbarButton Options="_confirm" Disabled="@(!CanConfirm || _finished)" OnClick="Confirm" />
+    </DialogActions>
+</MudDialog>
+
+@code {
+    private readonly ClayGridOptions _grid = new() { Id = "person-duplicates", ShowToolbar = false, ShowAddButton = false, ShowPagination = false, AutoHeight = true };
+    private readonly ClayToolbarButtonOptions _choose = new() { Text = "Это существующее лицо" };
+    private readonly ClayToolbarButtonOptions _edit = new() { Text = "Вернуться к правке" };
+    private readonly ClayToolbarButtonOptions _confirm = new() { Text = "Подтвердить текущий набор", Icon = Icons.Material.Filled.Check };
+    private PersonDuplicateGroup[] _groups = [];
+    private bool _finished;
+
+    [CascadingParameter] private IMudDialogInstance Dialog { get; set; } = null!;
+    /// <summary>Совпадения после процедуры сохранения.</summary>
+    [Parameter, EditorRequired] public IReadOnlyList<PersonSaveIssue> Issues { get; set; } = [];
+    /// <summary>Текущий сотрудник с фактическими ролями.</summary>
+    [Parameter, EditorRequired] public Employee CurrentUser { get; set; } = null!;
+    /// <summary>ID текущего лица; 0 означает новый объект.</summary>
+    [Parameter] public int TargetPersonId { get; set; }
+    /// <summary>Общее право записи текущего редактора.</summary>
+    [Parameter] public bool WriteGranted { get; set; }
+    /// <summary>Актуальные поля редактора в стабильном порядке.</summary>
+    [Parameter, EditorRequired] public IReadOnlyList<string?> EditorFields { get; set; } = [];
+    /// <summary>Хэш актуальных входных полей.</summary>
+    [Parameter, EditorRequired] public string DataSnapshot { get; set; } = "";
+
+    private bool CanConfirm => PersonDuplicatePolicy.CanContinue(Issues, WriteGranted, CurrentUser, TargetPersonId) &&
+        PersonDuplicatePolicy.SameSnapshot(DataSnapshot, PersonDuplicatePolicy.Snapshot(EditorFields));
+    private string Fields(PersonDuplicateGroup row) => string.Join("; ", row.Issues.Select(issue =>
+        $"{(issue.R == 0 ? "Полное" : "Частичное")}: {issue.Field} {issue.Value}".Trim()));
+
+    /// <inheritdoc />
+    protected override void OnParametersSet() => _groups = PersonDuplicatePolicy.Group(Issues);
+
+    private void Cancel()
+    {
+        if (!_finished) Dialog.Cancel();
+    }
+
+    private void Confirm()
+    {
+        if (!CanConfirm || _finished) return;
+        Finish(PersonDuplicatePolicy.Confirm(TargetPersonId, DataSnapshot, PersonDuplicatePolicy.Snapshot(EditorFields), true));
+    }
+
+    private void Choose(PersonDuplicateGroup group)
+    {
+        if (_finished || !group.CanOpen) return;
+        Finish(PersonDuplicatePolicy.SelectExisting(group.PersonId, DataSnapshot, DataSnapshot));
+    }
+
+    private void Finish(PersonDuplicateDecision? decision)
+    {
+        if (decision is null || _finished) return;
+        _finished = true;
+        Dialog.Close(DialogResult.Ok(decision));
+    }
+}
