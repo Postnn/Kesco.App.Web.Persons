@@ -90,10 +90,6 @@ public static class PersonDossierLinks
             }
         }
         if (!string.IsNullOrWhiteSpace(error) || string.IsNullOrWhiteSpace(address)) return new(null, error ?? "Адрес не задан.");
-        var targetPath = new Uri(address).AbsolutePath;
-        if (targetPath.EndsWith("/card.aspx", StringComparison.OrdinalIgnoreCase))
-            return new(null, "Промежуточный выбор периода Card.aspx будет подключён вместе с редактором реквизитов.");
-
         if (urlParameters is not null)
         {
             if (urlParameters.StartsWith('@') && !urlParameters.Contains('=', StringComparison.Ordinal))

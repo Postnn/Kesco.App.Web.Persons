@@ -1,0 +1,110 @@
+@page "/Card"
+@page "/Card.aspx"
+@page "/Card/Index"
+@using Clayzor.Lib.DALC
+@using Clayzor.Lib.Entities.Persons
+@using Clayzor.Lib.Web.Controls.Services
+@using Microsoft.Data.SqlClient
+@inject NavigationManager Navigation
+@inject IJSRuntime JS
+@inject IConfiguration Config
+
+<ClayPageHeader Title="Период действия реквизитов" />
+<ClayEntityForm Loading="_busy" LoadingText="Проверка периода…">
+    <Toolbar>
+        <ClayToolbar>
+            <ClayToolbarButton Options="_accept" Disabled="_busy || _personId <= 0" OnClick="AcceptAsync" />
+            <ClayToolbarButton Options="_cancel" Disabled="_busy" OnClick="CancelAsync" />
+        </ClayToolbar>
+    </Toolbar>
+    <ChildContent>
+        <MudText Typo="Typo.body1" Class="mb-3">Выберите период действия новой карточки. Будет найден ближайший свободный диапазон.</MudText>
+        @if (_error is not null)
+        {
+            <MudAlert Severity="Severity.Warning" ShowCloseIcon="true" CloseIconClicked="@(() => _error = null)">@_error</MudAlert>
+        }
+        <div class="d-flex flex-wrap gap-3">
+            <ClayDatePicker Value="_from" ValueChanged="value => _from = value" Options="_fromOptions" />
+            <ClayDatePicker Value="_to" ValueChanged="value => _to = value" Options="_toOptions" />
+        </div>
+        <MudText Typo="Typo.body2" Class="mud-text-secondary mt-3">Дата «По» на экране включительна. Пустые даты означают открытые границы.</MudText>
+    </ChildContent>
+</ClayEntityForm>
+
+@code {
+    private readonly ClayToolbarButtonOptions _accept = new() { Text = "Создать", Icon = Icons.Material.Filled.Check, Color = Color.Primary, Variant = Variant.Filled };
+    private readonly ClayToolbarButtonOptions _cancel = new() { Text = "Отмена", Icon = Icons.Material.Filled.Cancel };
+    private readonly ClayDatePickerOptions _fromOptions = new() { Label = "С" };
+    private readonly ClayDatePickerOptions _toOptions = new() { Label = "По" };
+    private DateTime? _from;
+    private DateTime? _to;
+    private int _personId;
+    private string? _clientSource;
+    private string? _error;
+    private bool _busy;
+
+    [SupplyParameterFromQuery(Name = "idclient")] private string? ClientId { get; set; }
+
+    /// <inheritdoc />
+    protected override void OnParametersSet()
+    {
+        if (_clientSource == ClientId) return;
+        _clientSource = ClientId;
+        if (string.IsNullOrWhiteSpace(ClientId))
+        {
+            _personId = 0;
+            _error = "Не указан код лица.";
+        }
+        else if (!int.TryParse(ClientId, out var id) || id <= 0)
+        {
+            _personId = 0;
+            _error = "Неверный код лица.";
+        }
+        else
+        {
+            _personId = id;
+            _error = null;
+        }
+    }
+
+    private async Task AcceptAsync()
+    {
+        if (_busy || _personId <= 0) return;
+        if (_from.HasValue && _to.HasValue && _from.Value.Date >= _to.Value.Date)
+        {
+            _error = "Дата начала должна быть меньше даты окончания.";
+            return;
+        }
+        _busy = true;
+        _error = null;
+        try
+        {
+            var row = await PersonCardPeriodData.CheckAsync(Persons, _personId, _from, _to);
+            var choice = PersonCardPeriodData.ToChoice(row);
+            if (choice is null)
+            {
+                _error = "Свободный период отсутствует или лицо недоступно.";
+                return;
+            }
+            var value = new { PersonID = choice.PersonId, From = choice.From, To = choice.To };
+            if (!await ClayDialogResult.ReturnAsync(JS, Navigation, Config, value, false))
+                _error = "Не удалось вернуть выбранный период. Повторите возврат без повторной записи.";
+        }
+        catch (SqlException)
+        {
+            _error = "Не удалось проверить период. Подробности ошибки приведены выше.";
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task CancelAsync()
+    {
+        if (!await ClayDialogResult.ReturnAsync(JS, Navigation, Config, 0, false))
+            _error = "Не удалось закрыть диалог.";
+    }
+
+    [Inject(Key = "DS_person")] private DbManager Persons { get; set; } = null!;
+}
