@@ -151,7 +151,10 @@
     private void HandleUnavailable(string message)
     {
         _pending?.Cancel();
+        _version++;
+        _loadPending = false;
         _entry = null;
+        CurrentUser = null;
         _message = message;
         _title = message;
         _loading = false;

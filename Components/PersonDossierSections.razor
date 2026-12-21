@@ -12,7 +12,7 @@
 @using Microsoft.Data.SqlClient
 @implements IDisposable
 
-@if (ShowMainMenu)
+@if (ShowMainMenu && _readSucceeded)
 {
     <ClayToolbar>
         <ClayMenu Icon="@Icons.Material.Filled.Person" ButtonOptions="PersonMenuOptions">
@@ -394,6 +394,7 @@ else
     private PersonEditorPreferences? _preferencesSource;
     private bool _preferencesInitialized;
     private bool _useSavedExpansion;
+    private bool _expansionInitialized;
     private PersonEditorPreferences _settingsBaseline = PersonEditorPreferences.Default;
     private int _settingsVersion;
     private bool _loading = true;
@@ -410,6 +411,8 @@ else
     private bool _savingResponsible;
     private bool _savingActual;
     private long _responsibleVersion;
+    private PersonAccessSnapshot? _access;
+    private bool _readSucceeded;
     private IReadOnlyList<PersonMenuItem> _items = [];
 
     /// <summary>Код текущего лица.</summary>
@@ -455,6 +458,8 @@ else
         _navigationError = null;
         _createdPersonId = null;
         _showReload = false;
+        _access = null;
+        _readSucceeded = false;
         _loading = true;
         _loadPending = true;
     }
@@ -464,8 +469,8 @@ else
     {
         if (!_loadPending) return;
         _loadPending = false;
-        await LoadAllAsync(_version);
-        await LoadMenuAsync(_version);
+        if (await LoadAllAsync(_version))
+            await LoadMenuAsync(_version, false);
     }
 
     private void RestorePreferences(PersonEditorPreferences? preferences)
@@ -473,6 +478,7 @@ else
         _preferencesInitialized = true;
         _preferencesSource = preferences;
         _useSavedExpansion = preferences is not null;
+        _expansionInitialized = false;
         var restored = preferences ?? PersonEditorPreferences.Default;
         restored.Validate();
         _dateOld = restored.DateOld;
@@ -491,44 +497,76 @@ else
         }
     }
 
-    private async Task LoadMenuAsync(int version)
+    private async Task LoadMenuAsync(int version, bool refreshUser)
     {
-        if (!ShowMainMenu || _disposed) return;
+        if (!ShowMainMenu || _disposed || version != _version || !_readSucceeded) return;
+        _items = [];
+        _menuError = null;
+        if (!_disposed) await InvokeAsync(StateHasChanged);
         try
         {
+            if (refreshUser && !await RefreshCurrentUserAsync())
+            {
+                if (version == _version) _menuError = "Не удалось подтвердить текущего сотрудника для чтения меню.";
+                return;
+            }
+            if (version != _version || _disposed || !_readSucceeded) return;
             var items = await PersonDossierMenuData.ReadAsync(Persons, PersonId, PersonType, CurrentUser, _lifetime.Token);
-            if (version != _version) return;
+            if (version != _version || _disposed || !_readSucceeded) return;
             _items = items;
-            _menuError = null;
-            await InvokeAsync(StateHasChanged);
         }
+        catch (OperationCanceledException) when (version != _version || _lifetime.IsCancellationRequested) { }
         catch (SqlException)
         {
             if (version == _version) _menuError = "Не удалось загрузить меню. Подробности ошибки приведены выше.";
         }
+        finally
+        {
+            if (version == _version && !_disposed) await InvokeAsync(StateHasChanged);
+        }
     }
 
-    private async Task LoadAllAsync(int version)
+    private async Task<bool> LoadAllAsync(int version)
     {
         var pending = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
         _pending = pending;
         try
         {
             var snapshot = await PersonDossierData.ReadAsync(Persons, PersonId, PersonType, _dateOld, null, pending.Token);
-            if (version != _version) return;
+            if (version != _version || _disposed) return false;
+            if (!snapshot.Found || snapshot.Access.Level == PersonAccessLevel.None)
+            {
+                await InvalidateDossierAsync(snapshot.Found ? "Лицо недоступно." : "Лицо не найдено.");
+                return false;
+            }
+            _access = snapshot.Access;
+            _readSucceeded = true;
+            _message = null;
+            _showReload = false;
+            if (!_expansionInitialized)
+            {
+                if (!_useSavedExpansion) _expanded.UnionWith(snapshot.Sections.Select(data => data.Definition.Id));
+                _expansionInitialized = true;
+            }
             _states.Clear();
             _states.AddRange(snapshot.Sections.Select(data => new SectionState(data)
             {
                 Available = PersonAccessPolicy.CanUseSection(snapshot.Access.Level, snapshot.Access.Verified,
                     data.Definition.MinLevelChecked, data.Definition.MinLevelNotChecked),
                 AccessLevel = snapshot.Access.Level,
-                Expanded = !_useSavedExpansion || _expanded.Contains(data.Definition.Id)
+                Expanded = _expanded.Contains(data.Definition.Id)
             }));
+            return true;
         }
-        catch (OperationCanceledException) when (version != _version || _lifetime.IsCancellationRequested || pending.IsCancellationRequested) { }
+        catch (OperationCanceledException) when (version != _version || _lifetime.IsCancellationRequested || pending.IsCancellationRequested)
+        {
+            return false;
+        }
         catch (SqlException)
         {
-            if (version == _version) _message = "Не удалось загрузить секции. Подробности ошибки приведены выше.";
+            if (version == _version)
+                ClearReadState("Не удалось загрузить секции. Подробности ошибки приведены выше.", true);
+            return false;
         }
         finally
         {
@@ -542,35 +580,56 @@ else
         }
     }
 
+    private async Task InvalidateDossierAsync(string message)
+    {
+        ClearReadState(message, false);
+        await Unavailable.InvokeAsync(message);
+    }
+
+    private void ClearReadState(string message, bool showRetry)
+    {
+        CancelRefreshes();
+        _responsibleVersion++;
+        _access = null;
+        _readSucceeded = false;
+        _states.Clear();
+        _items = [];
+        _menuError = null;
+        _navigationError = null;
+        _createdPersonId = null;
+        _message = message;
+        _showReload = showRetry;
+        _loading = false;
+    }
+
     /// <summary>Перезагружает секции после принятого внешнего изменения.</summary>
-    public async Task ReloadAsync()
+    public async Task ReloadAsync() => await ReloadCoreAsync();
+
+    private async Task<bool> ReloadCoreAsync()
     {
         _pending?.Cancel();
         CancelRefreshes();
         _version++;
+        var version = _version;
         _states.Clear();
+        _items = [];
         _message = null;
+        _menuError = null;
         _showReload = false;
+        _readSucceeded = false;
         _loading = true;
-        await LoadAllAsync(_version);
-        await LoadMenuAsync(_version);
+        if (!await LoadAllAsync(version)) return false;
+        await LoadMenuAsync(version, true);
+        return true;
     }
 
     private async Task ChangeHistoryAsync(int value)
     {
         if (value is < 0 or > 2 || value == _dateOld) return;
-        _pending?.Cancel();
-        CancelRefreshes();
-        _version++;
         _dateOld = value;
         var settingsVersion = ++_settingsVersion;
-        _states.Clear();
-        _message = null;
-        _showReload = false;
-        _loading = true;
-        await LoadAllAsync(_version);
-        await LoadMenuAsync(_version);
-        await SavePreferencesAsync(settingsVersion);
+        if (await ReloadCoreAsync())
+            await SavePreferencesAsync(settingsVersion);
     }
 
     private async Task Toggle(int sectionId)
@@ -627,7 +686,7 @@ else
     private async Task RefreshAsync(int sectionId)
     {
         var state = _states.SingleOrDefault(item => item.Data.Definition.Id == sectionId);
-        if (state is null || state.Loading) return;
+        if (state is null || state.Loading || !_readSucceeded) return;
         var version = _version;
         var request = ++state.RequestVersion;
         state.Loading = true;
@@ -637,10 +696,15 @@ else
         try
         {
             var snapshot = await PersonDossierData.ReadAsync(Persons, PersonId, PersonType, _dateOld, sectionId, pending.Token);
-            if (version != _version || request != state.RequestVersion) return;
+            if (version != _version || request != state.RequestVersion || _disposed) return;
             if (!snapshot.Found || snapshot.Access.Level == PersonAccessLevel.None)
             {
-                await Unavailable.InvokeAsync(snapshot.Found ? "Лицо недоступно." : "Лицо не найдено.");
+                await InvalidateDossierAsync(snapshot.Found ? "Лицо недоступно." : "Лицо не найдено.");
+                return;
+            }
+            if (_access != snapshot.Access)
+            {
+                await ReloadCoreAsync();
                 return;
             }
             var next = snapshot.Sections.SingleOrDefault();
@@ -649,6 +713,7 @@ else
             state.AccessLevel = snapshot.Access.Level;
             state.Data = next is null ? state.Data with { Rows = [] } :
                 state.Available ? next : next with { Rows = [] };
+            await LoadMenuAsync(version, true);
         }
         catch (OperationCanceledException) when (version != _version || _lifetime.IsCancellationRequested || pending.IsCancellationRequested) { }
         catch (SqlException)
@@ -827,14 +892,14 @@ else
         }
     }
 
-    private bool CanReadCurrent(int sectionId) => _states.SingleOrDefault(item => item.Data.Definition.Id == sectionId)
+    private bool CanReadCurrent(int sectionId) => _readSucceeded && _states.SingleOrDefault(item => item.Data.Definition.Id == sectionId)
         is { Available: true, AccessLevel: > PersonAccessLevel.None };
 
     private string? EmployeeLink(int employeeId) => string.IsNullOrWhiteSpace(Config["URI_user_form"])
         ? null
         : QueryHelpers.AddQueryString(Config["URI_user_form"]!, "id", employeeId.ToString());
 
-    private bool CanEditResponsible(int sectionId) => _states.SingleOrDefault(item => item.Data.Definition.Id == sectionId)
+    private bool CanEditResponsible(int sectionId) => _readSucceeded && _states.SingleOrDefault(item => item.Data.Definition.Id == sectionId)
         is { Available: true, AccessLevel: >= PersonAccessLevel.ResponsibleForPerson };
 
     private async Task OpenResponsiblesAsync(PersonDossierSection definition)
@@ -880,16 +945,56 @@ else
         var choices = PersonDialogResult.ParseSelection(value.GetRawText());
         if (choices.Count != value.GetArrayLength()) return ClaySelectReturnDecision.Rejected;
         if (_savingResponsible) return ClaySelectReturnDecision.Rejected;
+        var personId = PersonId;
+        var employeeId = CurrentUser.Id;
+        var dossierVersion = _version;
+        var desired = choices.Select(choice => choice.Id).ToArray();
         _savingResponsible = true;
         try
         {
-            if (!await RefreshCurrentUserAsync() || token.IsCancellationRequested) return ClaySelectReturnDecision.Stale;
+            var removed = expected.Except(desired).Order().ToArray();
+            if (removed.Length > 0)
+            {
+                var rows = _states.Single(item => item.Data.Definition.Id == sectionId).Data.Rows;
+                var originalLabels = rows.ToDictionary(row => row.Id, row => DisplayText(row.Field));
+                string Original(int id) => $"{id} ({originalLabels.GetValueOrDefault(id) ?? "подпись недоступна"})";
+                var added = desired.Except(expected).Order().ToArray();
+                string Added(int id) => $"{id} ({choices.Single(choice => choice.Id == id).Label})";
+                var message = $"Лицо: {personId}. Исходный набор: {string.Join(", ", expected)}. " +
+                    $"Новый набор: {(desired.Length == 0 ? "пустой" : string.Join(", ", desired))}. " +
+                    $"Будут сняты: {string.Join(", ", removed.Select(Original))}." +
+                    (added.Length == 0 ? "" : $" Будут добавлены: {string.Join(", ", added.Select(Added))}.");
+                var parameters = new DialogParameters<ConfirmDialog>();
+                parameters.Add(x => x.Title, "Изменение ответственных сотрудников");
+                parameters.Add(x => x.Message, message);
+                parameters.Add(x => x.ConfirmText, "Подтвердить изменение");
+                parameters.Add(x => x.CancelText, "Отмена");
+                var dialog = await Dialogs.ShowExAsync<ConfirmDialog>("Изменение ответственных сотрудников", parameters,
+                    new DialogOptionsEx { DragMode = MudDialogDragMode.Simple, BackdropClick = false });
+                var confirmation = await dialog.Result;
+                if (confirmation.Canceled || confirmation.Data is not true) return ClaySelectReturnDecision.Rejected;
+            }
+            if (!ResponsibleContextIsCurrent(sectionId, personId, employeeId, expected, version, dossierVersion, token))
+                return ClaySelectReturnDecision.Stale;
+            if (!await RefreshCurrentUserAsync(token) ||
+                !ResponsibleContextIsCurrent(sectionId, personId, employeeId, expected, version, dossierVersion, token))
+                return ClaySelectReturnDecision.Stale;
             var result = await ResponsibleEmployeeWriteData.MergeAsync(Persons,
-                new(PersonId, CurrentUser.Id, expected, choices.Select(choice => choice.Id).ToArray()), token);
+                new(personId, employeeId, expected, desired), token);
             if (result is ResponsibleWriteStatus.Saved or ResponsibleWriteStatus.NoChanges)
             {
                 _responsibleVersion++;
                 await ReloadAsync();
+                if (!_disposed)
+                    Snackbar.Add(_message is null ? "Состав ответственных обновлён." :
+                        "Изменения сохранены, но повторное чтение не выполнено. Используйте «Повторить чтение».",
+                        _message is null ? Severity.Success : Severity.Warning);
+            }
+            else if (!_disposed)
+            {
+                Snackbar.Add(result == ResponsibleWriteStatus.Conflict
+                    ? "Состав ответственных изменился в другом окне. Повторите чтение и выбор."
+                    : "Изменение ответственных отклонено.", result == ResponsibleWriteStatus.Conflict ? Severity.Warning : Severity.Error);
             }
             return result switch
             {
@@ -898,10 +1003,25 @@ else
                 _ => ClaySelectReturnDecision.Rejected
             };
         }
+        catch (SqlException)
+        {
+            if (!_disposed) Snackbar.Add("Не удалось изменить ответственных. Подробности ошибки приведены выше.", Severity.Error);
+            return ClaySelectReturnDecision.Rejected;
+        }
         finally
         {
             _savingResponsible = false;
+            if (!_disposed) await InvokeAsync(StateHasChanged);
         }
+    }
+
+    private bool ResponsibleContextIsCurrent(int sectionId, int personId, int employeeId, int[] expected,
+        long version, int dossierVersion, CancellationToken token)
+    {
+        var state = _states.SingleOrDefault(item => item.Data.Definition.Id == sectionId);
+        return !_disposed && !token.IsCancellationRequested && PersonId == personId && CurrentUser.Id == employeeId &&
+            version == _responsibleVersion && dossierVersion == _version && CanEditResponsible(sectionId) && state is not null &&
+            state.Data.Rows.Select(row => row.Id).Order().SequenceEqual(expected.Order());
     }
 
     private async Task SetPersonalAsync(PersonDossierSection definition, PersonDossierContextRow row)
@@ -914,10 +1034,17 @@ else
             if (await ResponsibleEmployeeWriteData.SetPersonalAsync(Persons, PersonId, row.Id, row.Order != 0,
                     CurrentUser.Id, _lifetime.Token))
                 await RefreshAsync(definition.Id);
+            else if (!_disposed)
+                Snackbar.Add("Изменение признака «Личное» отклонено.", Severity.Error);
+        }
+        catch (SqlException)
+        {
+            if (!_disposed) Snackbar.Add("Не удалось изменить признак «Личное». Подробности ошибки приведены выше.", Severity.Error);
         }
         finally
         {
             _savingResponsible = false;
+            if (!_disposed) await InvokeAsync(StateHasChanged);
         }
     }
 
@@ -961,11 +1088,14 @@ else
         await OpenAsync(address, (value, token) => ApplyChangeAsync(value, token));
     }
 
-    private async Task<bool> RefreshCurrentUserAsync()
+    private async Task<bool> RefreshCurrentUserAsync(CancellationToken token = default)
     {
         var login = (await Auth.GetAuthenticationStateAsync()).User.Identity?.Name;
-        CurrentUser = await Employee.GetCurrentWithRolesAsync(Users, login, _lifetime.Token);
-        return CurrentUser is { Id: > 0 };
+        var current = await Employee.GetCurrentWithRolesAsync(Users, login,
+            token == default ? _lifetime.Token : token);
+        if (current is not { Id: > 0 }) return false;
+        CurrentUser = current;
+        return true;
     }
 
     private async Task OpenAsync(string address, Func<JsonElement, CancellationToken, Task<ClaySelectReturnDecision>> apply)
