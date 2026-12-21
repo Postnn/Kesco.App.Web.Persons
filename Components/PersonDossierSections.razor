@@ -177,6 +177,38 @@ else
                                 firstGroup = false;
                             }
                         }
+                        else if (definition.ViewName is "Links" or "LinksEmpls")
+                        {
+                            IEnumerable<PersonDossierContextRow> linkedRows = definition.ViewName == "LinksEmpls"
+                                ? state.Data.Rows.OrderBy(row => DisplayText(row.LinkText) + DisplayText(row.Field), StringComparer.OrdinalIgnoreCase)
+                                : state.Data.Rows;
+                            @foreach (var row in linkedRows)
+                            {
+                                <div>
+                                    <ClayButton Icon="@Icons.Material.Filled.Edit" Text="Изменить связь"
+                                                Disabled="!state.Available" OnClick="@(() => EditPropsAsync(definition, row))" />
+                                    @if (row.Link > 0 && !string.IsNullOrWhiteSpace(row.LinkText))
+                                    {
+                                        <PersonInfoHint PersonId="row.Link">
+                                            <MudLink Href="@PersonLink(row.Link)">@DisplayText(row.LinkText)</MudLink>
+                                        </PersonInfoHint>
+                                    }
+                                    <MudText Inline="true">@DisplayText(row.Field)</MudText>
+                                    @if (definition.ViewName == "LinksEmpls" && row.Order == 200)
+                                    {
+                                        <MudText Typo="Typo.body2" Color="Color.Error">Нет сотрудника.</MudText>
+                                    }
+                                    else if (definition.ViewName == "LinksEmpls" && row.Order == 300)
+                                    {
+                                        <MudText Typo="Typo.body2" Color="Color.Error">У сотрудника нет должности.</MudText>
+                                    }
+                                    @if (_showChanges && (row.ChangedByName is not null || row.ChangedAt.HasValue))
+                                    {
+                                        <MudText Typo="Typo.body2">Изменил: @row.ChangedByName <ClayLocalTime Value="row.ChangedAt" /></MudText>
+                                    }
+                                </div>
+                            }
+                        }
                         else if (definition.ViewName == "Contacts")
                         {
                             <div>
