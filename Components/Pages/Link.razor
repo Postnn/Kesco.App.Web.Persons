@@ -1,0 +1,500 @@
+@page "/Link"
+@page "/Link.aspx"
+@page "/Link/Index"
+@using Clayzor.Lib.DALC
+@using Clayzor.Lib.Entities.Inventory
+@using Clayzor.Lib.Entities.Persons
+@using Clayzor.Lib.Web.Controls.Components.Select
+@using Clayzor.Lib.Web.Controls.Services
+@using Clayzor.Lib.Web.DBSelect.Persons
+@using Kesco.App.Web.Persons.Services
+@using Microsoft.AspNetCore.WebUtilities
+@using Microsoft.Data.SqlClient
+@implements IDisposable
+@inject NavigationManager Navigation
+@inject AuthenticationStateProvider Auth
+@inject IJSRuntime JS
+@inject IConfiguration Config
+@inject IDialogService Dialogs
+@inject ClaySelectAdvancedSearchService AdvancedSearch
+
+<PageTitle>Связь лица</PageTitle>
+<ClayPageHeader Title="Связь лица" />
+<NavigationLock ConfirmExternalNavigation="Modified" OnBeforeInternalNavigation="BeforeNavigationAsync" />
+<EditForm Model="_formModel" OnSubmit="@(async _ => await SaveAsync())">
+    <ClayEntityForm Loading="_busy" LoadingText="@(_loaded ? "Сохранение связи…" : "Загрузка связи…")"
+                    Changed="@(_original is not null ? new ClayChangeInfo(_original.ChangedBy, null, _original.ChangedAt) : null)">
+        <Toolbar>
+            <ClayToolbar>
+                <ClayToolbarButton Options="_accept" Disabled="_busy || !_ready" OnClick="SaveAsync" />
+                <ClayToolbarButton Options="_delete" Disabled="_busy || !_ready || _request?.Id <= 0" OnClick="DeleteAsync" />
+                <ClayToolbarButton Options="_cancel" Disabled="_busy" OnClick="CancelAsync" />
+            </ClayToolbar>
+        </Toolbar>
+        <ChildContent>
+            @if (_error is not null)
+            {
+                <ClayAlert Severity="Severity.Warning" Message="@_error" />
+            }
+            @if (_ready && _request is not null && CurrentType is not null)
+            {
+                <ClayEditorFocusScope @key="_focusVersion" Label="Поля связи лица" Ready="_ready" Inert="_busy">
+                    <ClayDropDownList TItem="PersonLinkTypeOption" TValue="int?" Items="_types"
+                                      ValueSelector="@(item => (int?)item.Id)" TextSelector="@(item => $"{item.ParentName} — {item.ChildName}")"
+                                      Value="_typeId" ValueChanged="ChangeType" Options="_typeOptions" />
+                    <div class="d-flex flex-wrap gap-3">
+                        <ClayDatePicker Value="_from" ValueChanged="value => _from = value" Options="_fromOptions" />
+                        <ClayDatePicker Value="_to" ValueChanged="value => _to = value" Options="_toOptions" />
+                    </div>
+                    <ClaySelect TItem="PersonLookup" TValue="int?" DataSource="_parentSource"
+                                SelectedItem="_parentItem" SelectedItemChanged="ParentItemChanged"
+                                ValueSelector="@(item => (int?)item.Id)" TextSelector="@(item => item.Name)"
+                                Value="Nullable(_parentId)" ValueChanged="ParentChanged"
+                                AdvancedSearch="OpenParentSearchAsync" Options="_parentOptions" />
+                    <ClaySelect TItem="PersonLookup" TValue="int?" DataSource="_childSource"
+                                SelectedItem="_childItem" SelectedItemChanged="ChildItemChanged"
+                                ValueSelector="@(item => (int?)item.Id)" TextSelector="@(item => item.Name)"
+                                Value="Nullable(_childId)" ValueChanged="ChildChanged"
+                                AdvancedSearch="OpenChildSearchAsync" Options="_childOptions" />
+                    <ClayTextArea Value="_description" ValueChanged="value => _description = value" Options="_descriptionOptions" />
+                    @if (_typeId == (int)ТипыСвязейЛиц.Место_работы_Работник)
+                    {
+                        <ClayField Options="_parameterField">
+                            <ClayRadioGroup TValue="int" Value="_parameter" ValueChanged="value => _parameter = value"
+                                            Items="_parameters" Options="_parameterOptions" />
+                        </ClayField>
+                    }
+                </ClayEditorFocusScope>
+            }
+        </ChildContent>
+    </ClayEntityForm>
+</EditForm>
+
+@code {
+    private readonly object _formModel = new();
+    private readonly CancellationTokenSource _lifetime = new();
+    private readonly ClayToolbarButtonOptions _accept = new() { Text = "ОК", Icon = Icons.Material.Filled.Check, Color = Color.Primary, Variant = Variant.Filled };
+    private readonly ClayToolbarButtonOptions _delete = new() { Text = "Удалить", Icon = Icons.Material.Filled.Delete };
+    private readonly ClayToolbarButtonOptions _cancel = new() { Text = "Отмена", Icon = Icons.Material.Filled.Cancel };
+    private readonly ClayDropDownListOptions _typeOptions = new() { Label = "Тип связи", Required = true };
+    private readonly ClayDatePickerOptions _fromOptions = new() { Label = "С" };
+    private readonly ClayDatePickerOptions _toOptions = new() { Label = "По" };
+    private readonly ClayTextAreaOptions _descriptionOptions = new() { Label = "Описание", Lines = 2, MaxLength = 300, Immediate = true };
+    private readonly ClayFieldOptions _parameterField = new() { Label = "Право подписи" };
+    private readonly ClayRadioGroupOptions _parameterOptions = new();
+    private readonly ClayRadioOption<int>[] _parameters = [new(0, "Нет"), new(1, "Первая"), new(2, "Вторая")];
+    private readonly ClaySelectOptions _parentOptions = new() { Required = true };
+    private readonly ClaySelectOptions _childOptions = new() { Required = true };
+    private CancellationTokenSource? _pending;
+    private PersonLinkRequest? _request;
+    private PersonDialogEntry? _dialog;
+    private Employee? CurrentUser;
+    private PersonLinkSnapshot? _original;
+    private PersonLinkSnapshot? _baseline;
+    private IReadOnlyList<PersonLinkTypeOption> _types = [];
+    private PersonSimpleSelectDataSource? _parentSource;
+    private PersonSimpleSelectDataSource? _childSource;
+    private PersonLookup? _parentItem;
+    private PersonLookup? _childItem;
+    private int? _typeId;
+    private int _parentId;
+    private int _childId;
+    private DateTime? _from;
+    private DateTime? _to;
+    private string _description = "";
+    private int _parameter;
+    private string? _error;
+    private string? _requestId;
+    private bool _ready;
+    private bool _loaded;
+    private bool _busy = true;
+    private bool _loadPending;
+    private bool _cancelPending;
+    private bool _completed;
+    private bool _disposed;
+    private int _version;
+    private int _focusVersion;
+
+    [Inject(Key = "DS_person")] private DbManager Persons { get; set; } = null!;
+    [Inject(Key = "DS_user")] private DbManager Users { get; set; } = null!;
+
+    private PersonLinkTypeOption? CurrentType => _types.SingleOrDefault(item => (int)item.Id == _typeId);
+    private bool FixedParent => _request?.FixedParent == true;
+    private int FixedPersonId => _request?.Id > 0 ? _baseline!.ChildId : FixedParent ? _request!.ParentId!.Value : _request!.ChildId!.Value;
+    private bool Modified => _baseline is not null && CurrentSnapshot() != _baseline;
+
+    /// <inheritdoc />
+    protected override void OnParametersSet()
+    {
+        _pending?.Cancel();
+        _version++;
+        _request = null;
+        _dialog = null;
+        _original = null;
+        _baseline = null;
+        _types = [];
+        _ready = false;
+        _loaded = false;
+        _busy = true;
+        _completed = false;
+        _error = null;
+        CurrentUser = null;
+        DisposeSources();
+        try
+        {
+            var address = new Uri(Navigation.Uri);
+            _request = PersonLinkRequest.Parse(address);
+            _dialog = PersonDialogEntry.Parse(address, Config);
+            _requestId = QueryHelpers.ParseQuery(address.Query).GetValueOrDefault("requestId").ToString();
+            _loadPending = true;
+        }
+        catch (FormatException error)
+        {
+            _error = error.Message;
+            _loadPending = false;
+        }
+    }
+
+    /// <inheritdoc />
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!_loadPending) return;
+        _loadPending = false;
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        if (_request is null || _dialog is null || _disposed) return;
+        _pending?.Cancel();
+        var pending = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+        _pending = pending;
+        var version = ++_version;
+        _busy = true;
+        _ready = false;
+        _error = null;
+        try
+        {
+            var login = (await Auth.GetAuthenticationStateAsync()).User.Identity?.Name;
+            CurrentUser = await Employee.GetCurrentWithRolesAsync(Users, login, pending.Token);
+            if (CurrentUser is not { Id: > 0 })
+            {
+                _error = "Не удалось подтвердить текущего сотрудника.";
+                return;
+            }
+            var loaded = await PersonLinkData.ReadAsync(Persons, _request.Id, _request.ParentId,
+                _request.ChildId, _request.TypeId, pending.Token);
+            if (version != _version) return;
+            if (loaded is null)
+            {
+                _error = "Связь не найдена, недоступна или имеет недопустимую пару.";
+                return;
+            }
+            _types = loaded.Types;
+            _original = loaded.Link.Id > 0 ? loaded.Link : null;
+            ApplySnapshot(loaded.Link);
+            _loaded = true;
+            _ready = true;
+            _focusVersion++;
+        }
+        catch (OperationCanceledException) when (version != _version || _lifetime.IsCancellationRequested) { }
+        catch (SqlException)
+        {
+            if (version == _version) _error = "Не удалось загрузить связь. Подробности ошибки приведены выше.";
+        }
+        finally
+        {
+            if (version == _version)
+            {
+                _busy = false;
+                if (!_disposed) await InvokeAsync(StateHasChanged);
+            }
+            if (_pending == pending) _pending = null;
+            pending.Dispose();
+        }
+    }
+
+    private void ApplySnapshot(PersonLinkSnapshot snapshot)
+    {
+        _baseline = snapshot;
+        _typeId = (int)snapshot.TypeId;
+        _parentId = snapshot.ParentId;
+        _childId = snapshot.ChildId;
+        _parentItem = snapshot.ParentId > 0 ? new() { Id = snapshot.ParentId, Name = snapshot.ParentName } : null;
+        _childItem = snapshot.ChildId > 0 ? new() { Id = snapshot.ChildId, Name = snapshot.ChildName } : null;
+        _from = snapshot.From;
+        _to = snapshot.To;
+        _description = snapshot.Description;
+        _parameter = snapshot.Parameter;
+        RebuildSources();
+    }
+
+    private void ChangeType(int? value)
+    {
+        if (_busy || value == _typeId) return;
+        _typeId = value;
+        if (value != (int)ТипыСвязейЛиц.Место_работы_Работник) _parameter = 0;
+        RebuildSources();
+    }
+
+    private void RebuildSources()
+    {
+        DisposeSources();
+        if (CurrentType is not { } type) return;
+        _parentSource = new(Persons.CreateIndependent(), new PersonSimpleSearchFilter { PersonTypes = [type.ParentType] });
+        _childSource = new(Persons.CreateIndependent(), new PersonSimpleSearchFilter { PersonTypes = [type.ChildType] });
+        UpdateOptions();
+    }
+
+    private void UpdateOptions()
+    {
+        _parentOptions.Label = CurrentType?.ParentName ?? "Родитель";
+        _childOptions.Label = CurrentType?.ChildName ?? "Потомок";
+        _parentOptions.ReadOnly = FixedParent;
+        _childOptions.ReadOnly = !FixedParent;
+        _descriptionOptions.Label = _typeId == (int)ТипыСвязейЛиц.Место_работы_Работник ? "Должность" : "Описание";
+    }
+
+    private void ParentChanged(int? id)
+    {
+        if (FixedParent) return;
+        _parentId = id ?? 0;
+        if (_parentItem?.Id != id) _parentItem = null;
+    }
+
+    private void ChildChanged(int? id)
+    {
+        if (!FixedParent) return;
+        _childId = id ?? 0;
+        if (_childItem?.Id != id) _childItem = null;
+    }
+
+    private void ParentItemChanged(PersonLookup? item)
+    {
+        _parentItem = item;
+        if (!FixedParent && item is not null) _parentId = item.Id;
+    }
+
+    private void ChildItemChanged(PersonLookup? item)
+    {
+        _childItem = item;
+        if (FixedParent && item is not null) _childId = item.Id;
+    }
+
+    private PersonLinkSnapshot CurrentSnapshot() => new(_request?.Id ?? 0, (ТипыСвязейЛиц)(_typeId ?? 0),
+        _parentId, _childId, _parentItem?.Name ?? "", _childItem?.Name ?? "", CurrentType?.ParentType ?? 0,
+        CurrentType?.ChildType ?? 0, _from, _to, _description, _parameter, _baseline?.ChangedBy, _baseline?.ChangedAt);
+
+    private async Task SaveAsync()
+    {
+        if (_busy || !_ready || _request is null || _original is null && _request.Id > 0 || _disposed) return;
+        if (_typeId is null || _parentId <= 0 || _childId <= 0)
+        {
+            _error = "Укажите тип связи и обе стороны.";
+            return;
+        }
+        if (_from.HasValue && _to.HasValue && _from.Value.Date >= _to.Value.Date)
+        {
+            _error = "Дата начала должна быть меньше даты окончания.";
+            return;
+        }
+        if (_description.Length > 300)
+        {
+            _error = "Описание не должно превышать 300 символов.";
+            return;
+        }
+        _busy = true;
+        _error = null;
+        try
+        {
+            var login = (await Auth.GetAuthenticationStateAsync()).User.Identity?.Name;
+            var request = new PersonLinkWriteRequest(_request.Id, (ТипыСвязейЛиц)_typeId.Value,
+                _parentId, _childId, _from, _to, _description, _parameter, FixedPersonId, FixedParent, _original);
+            var result = await PersonLinkData.SaveAsync(Persons, Users, login, request, _lifetime.Token);
+            if (result.Status is PersonLinkWriteStatus.Saved or PersonLinkWriteStatus.NoChanges)
+                await ReturnSavedAsync(result.LinkId);
+            else
+                _error = WriteError(result.Status);
+        }
+        catch (SqlException)
+        {
+            _error = "Не удалось сохранить связь. Подробности ошибки приведены выше. Введённые данные сохранены.";
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task DeleteAsync()
+    {
+        if (_busy || !_ready || _request?.Id <= 0 || _original is null || _disposed) return;
+        _busy = true;
+        _error = null;
+        try
+        {
+            var parameters = new DialogParameters<ConfirmDialog>
+            {
+                { item => item.Title, "Удаление связи" },
+                { item => item.Message, "Удаляйте только неправильно внесённую информацию. Если связь просто не действует, ограничьте срок действия. Удалить эту связь?" },
+                { item => item.ConfirmText, "Удалить" },
+                { item => item.CancelText, "Отмена" }
+            };
+            var dialog = await Dialogs.ShowExAsync<ConfirmDialog>("Удаление связи", parameters,
+                new DialogOptionsEx { DragMode = MudDialogDragMode.Simple, BackdropClick = false });
+            if ((await dialog.Result).Canceled || _disposed) return;
+            var login = (await Auth.GetAuthenticationStateAsync()).User.Identity?.Name;
+            var result = await PersonLinkData.DeleteAsync(Persons, Users, login,
+                new(_request.Id, _original, FixedPersonId, FixedParent), _lifetime.Token);
+            if (result.Status == PersonLinkWriteStatus.Deleted) await ReturnSavedAsync(result.LinkId);
+            else _error = WriteError(result.Status);
+        }
+        catch (SqlException)
+        {
+            _error = "Не удалось удалить связь. Подробности ошибки приведены выше.";
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task ReturnSavedAsync(int id)
+    {
+        if (id <= 0 || _dialog is null)
+        {
+            _error = "Связь записана, но её постоянный код не подтверждён.";
+            return;
+        }
+        if (_dialog.Return == PersonReturnMode.Browse)
+        {
+            _completed = true;
+            Navigation.NavigateTo(QueryHelpers.AddQueryString(Navigation.ToAbsoluteUri("Link.aspx").AbsoluteUri, "id", id.ToString()));
+            return;
+        }
+        var label = $"{_parentItem?.Name} / {_childItem?.Name}";
+        var choice = new PersonChoice(id, label);
+        var sent = _dialog.Return switch
+        {
+            PersonReturnMode.Clay => await JS.InvokeAsync<bool>("claySelectAdvancedSearch.returnValue", _lifetime.Token,
+                _requestId, new[] { new { value = id, label } }),
+            PersonReturnMode.Mvc => await ClayDialogResult.ReturnAsync(JS, Navigation, Config,
+                new[] { new { value = id.ToString(), label } }, false),
+            _ => await ClayDialogResult.ReturnAsync(JS, Navigation, Config, PersonDialogResult.LegacyText(choice), false)
+        };
+        if (sent) _completed = true;
+        else _error = "Изменение записано, но результат не передан. Повторите возврат: повторная запись не будет выполнена.";
+    }
+
+    private async Task CancelAsync()
+    {
+        if (_busy || _cancelPending || _disposed) return;
+        var choice = Modified ? await CancelChoiceAsync(true) : ClayEditorCancelChoice.CloseWithoutSaving;
+        if (choice == ClayEditorCancelChoice.Continue) return;
+        if (choice == ClayEditorCancelChoice.ResetAndStay)
+        {
+            if (_request?.Id == 0 && _baseline is not null)
+            {
+                ApplySnapshot(_baseline);
+                _error = null;
+                _focusVersion++;
+            }
+            else await LoadAsync();
+            return;
+        }
+        await CloseWithoutSavingAsync();
+    }
+
+    private async Task<ClayEditorCancelChoice> CancelChoiceAsync(bool allowReset)
+    {
+        if (_cancelPending) return ClayEditorCancelChoice.Continue;
+        _cancelPending = true;
+        try
+        {
+            var dialog = await Dialogs.ShowExAsync<ClayEditorCancelDialog>("Несохранённые изменения",
+                new DialogParameters { [nameof(ClayEditorCancelDialog.AllowReset)] = allowReset },
+                new DialogOptionsEx { DragMode = MudDialogDragMode.Simple, BackdropClick = false });
+            return await dialog.Result is { Canceled: false, Data: ClayEditorCancelChoice choice }
+                ? choice : ClayEditorCancelChoice.Continue;
+        }
+        finally
+        {
+            _cancelPending = false;
+        }
+    }
+
+    private async Task CloseWithoutSavingAsync()
+    {
+        var sent = _dialog?.Return == PersonReturnMode.Clay;
+        try
+        {
+            if (sent) await JS.InvokeVoidAsync("claySelectAdvancedSearch.close", _lifetime.Token);
+            else sent = await ClayDialogResult.ReturnAsync(JS, Navigation, Config, 0, false);
+        }
+        catch (Exception error) when (error is JSException or JSDisconnectedException or InvalidOperationException)
+        {
+            sent = false;
+        }
+        if (sent) _completed = true;
+        else _error = "Не удалось закрыть форму. Повторите отмену.";
+    }
+
+    private async Task BeforeNavigationAsync(LocationChangingContext context)
+    {
+        if (_completed || !Modified) return;
+        if (_busy || await CancelChoiceAsync(false) != ClayEditorCancelChoice.CloseWithoutSaving)
+            context.PreventNavigation();
+    }
+
+    private Task<ClaySelectExternalResult<PersonLookup, int?>?> OpenParentSearchAsync(ClaySelectAdvancedSearchContext context) =>
+        OpenPersonSearchAsync(context, true);
+
+    private Task<ClaySelectExternalResult<PersonLookup, int?>?> OpenChildSearchAsync(ClaySelectAdvancedSearchContext context) =>
+        OpenPersonSearchAsync(context, false);
+
+    private async Task<ClaySelectExternalResult<PersonLookup, int?>?> OpenPersonSearchAsync(
+        ClaySelectAdvancedSearchContext context, bool parent)
+    {
+        if (CurrentType is not { } type || _dialog is null) return null;
+        var expectedType = _typeId;
+        var personType = parent ? type.ParentType : type.ChildType;
+        var url = Navigation.ToAbsoluteUri("Search.aspx").AbsoluteUri;
+        url = QueryHelpers.AddQueryString(url, "return", "1");
+        url = QueryHelpers.AddQueryString(url, "search", context.SearchText);
+        url = QueryHelpers.AddQueryString(url, "PersonType", personType.ToString());
+        url = QueryHelpers.AddQueryString(url, "clid", _dialog.Clid.ToString());
+        await AdvancedSearch.OpenItemAsync<PersonLookup, int?>(url, (id, name) => new() { Id = id, Name = name },
+            (result, token) => expectedType == _typeId ? context.ApplyAsync(result, token) :
+                Task.FromResult(ClaySelectReturnDecision.Stale), _lifetime.Token);
+        return null;
+    }
+
+    private static string WriteError(PersonLinkWriteStatus status) => status switch
+    {
+        PersonLinkWriteStatus.Conflict => "Связь изменилась после открытия. Перечитайте форму через отмену с обновлением.",
+        PersonLinkWriteStatus.HasContacts => "Связь имеет контакты. Переназначьте их перед удалением.",
+        _ => "Недопустимая пара, недостаточно прав или не удалось подтвердить текущего сотрудника."
+    };
+
+    private static int? Nullable(int value) => value > 0 ? value : null;
+
+    private void DisposeSources()
+    {
+        _parentSource?.Dispose();
+        _childSource?.Dispose();
+        _parentSource = null;
+        _childSource = null;
+    }
+
+    /// <inheritdoc />
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        _pending?.Cancel();
+        _pending?.Dispose();
+        _lifetime.Cancel();
+        _lifetime.Dispose();
+        DisposeSources();
+    }
+}

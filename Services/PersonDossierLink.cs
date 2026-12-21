@@ -16,7 +16,7 @@ public sealed record PersonDossierLink(string? Address, string? Error)
 public static class PersonDossierLinks
 {
     private static readonly HashSet<string> KnownLocalRoutes = new(StringComparer.OrdinalIgnoreCase)
-        { "Search", "Search.aspx", "Dossier", "Dossier.aspx", "Employee.aspx" };
+        { "Search", "Search.aspx", "Dossier", "Dossier.aspx", "Employee.aspx", "Link", "Link.aspx", "Link/Index" };
 
     /// <summary>Разрешает FormURL, URI_, URLParameters и специальные пункты 9/10.</summary>
     public static PersonDossierLink Resolve(PersonMenuItem item, int personId, int personType, IConfiguration config,
@@ -42,9 +42,14 @@ public static class PersonDossierLinks
         {
             if (formUrl.StartsWith('@'))
             {
-                var key = "URI_" + formUrl[1..];
-                address = config[key];
-                if (string.IsNullOrWhiteSpace(address)) error = $"Не настроен параметр {key}.";
+                if (string.Equals(formUrl, "@link_form", StringComparison.OrdinalIgnoreCase))
+                    address = new Uri(baseUri, "Link.aspx").AbsoluteUri;
+                else
+                {
+                    var key = "URI_" + formUrl[1..];
+                    address = config[key];
+                    if (string.IsNullOrWhiteSpace(address)) error = $"Не настроен параметр {key}.";
+                }
             }
             else if (formUrl.StartsWith('/') && !formUrl.StartsWith("//") && !formUrl.Contains('\\'))
             {
