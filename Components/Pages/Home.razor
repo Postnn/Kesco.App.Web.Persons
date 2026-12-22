@@ -151,6 +151,8 @@
     private ClayText? _searchText;
     private PersonDialogEntry? _entry;
     private PersonEditorPreferences _preferences = PersonEditorPreferences.Default;
+    private int _storedPageSize = PersonEditorPreferences.Default.PageSize;
+    private bool _recoverAcceptedSort;
     private string? _requestId;
     private bool _initialLoading = true;
     private bool _ready;
@@ -202,6 +204,8 @@
         _requestId = null;
         CurrentUser = null;
         _preferences = PersonEditorPreferences.Default;
+        _storedPageSize = _preferences.PageSize;
+        _recoverAcceptedSort = false;
         _gridOptions.PageSize = _preferences.PageSize;
         _search.Initialize(new PersonSearchQuery());
         _ready = false;
@@ -235,6 +239,7 @@
             }
             _preferences = await PersonSettingsData.LoadAsync(UsersDb, _entry.Clid, pending.Token);
             if (version != _loadVersion) return;
+            _storedPageSize = _preferences.PageSize;
             _gridOptions.PageSize = _preferences.PageSize;
             _search.Initialize(request.WithDefaults(_preferences.Search).Query);
             SearchOptions.Disabled = _search.Query.IsLocked("Search");
@@ -318,6 +323,7 @@
     {
         if (!_ready || _returning || _entry is not { } entry) return;
         var version = _loadVersion;
+        RestoreAcceptedSort(query);
         var previousPageSize = _search.PageSize;
         var pending = _search.ChangePageAsync(ReadPageAsync, query, _lifetime.Token);
         UpdateEmptyText();
@@ -331,10 +337,8 @@
 
     private async Task SavePageSizeAsync(int version, PersonDialogEntry entry, int pageSize)
     {
-        if (pageSize <= 0 || pageSize == _preferences.PageSize) return;
+        if (pageSize <= 0) return;
         var saveVersion = ++_pageSizeSaveVersion;
-        var original = _preferences;
-        var current = original with { PageSize = pageSize };
         var pending = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
         _pageSizePending = pending;
         var entered = false;
@@ -343,8 +347,12 @@
             await _pageSizeSaveGate.WaitAsync(pending.Token);
             entered = true;
             if (!IsAddressCurrent(version, entry) || saveVersion != _pageSizeSaveVersion) return;
+            var original = _preferences with { PageSize = _storedPageSize };
+            var current = original with { PageSize = pageSize };
             var result = await PersonSettingsData.SaveAsync(UsersDb, entry.Clid, original, current, pending.Token);
-            if (!IsAddressCurrent(version, entry) || saveVersion != _pageSizeSaveVersion) return;
+            if (!IsAddressCurrent(version, entry)) return;
+            if (result.Success) _storedPageSize = pageSize;
+            if (saveVersion != _pageSizeSaveVersion) return;
             if (result.Success) _preferences = current;
             else Snackbar.Add("Размер страницы применён к поиску, но не сохранён. Подробности ошибки приведены выше.", Severity.Warning);
         }
@@ -357,6 +365,21 @@
         }
     }
 
+    private void RestoreAcceptedSort(ClayDataQuery query)
+    {
+        if (!_recoverAcceptedSort) return;
+        if (query.SortColumns.Count > 0)
+        {
+            _recoverAcceptedSort = false;
+            return;
+        }
+        query.SortColumns.Add(new SortColumn(_search.SortField == PersonSearchSortField.Inn ? "INN" : "Nickname, ID",
+            _search.SortDescending));
+        if (_search.SecondarySortField is { } secondary)
+            query.SortColumns.Add(new SortColumn(secondary == PersonSearchSortField.Inn ? "INN" : "Nickname, ID",
+                _search.SecondarySortDescending));
+    }
+
     private bool IsAddressCurrent(int version, PersonDialogEntry entry) =>
         !_disposed && version == _loadVersion && ReferenceEquals(entry, _entry) &&
         string.Equals(_loadedAddress, Navigation.Uri, StringComparison.Ordinal);
@@ -366,6 +389,7 @@
         _gridOptions.PageSize = _search.PageSize;
         if (!_search.Canceled || _restoredGridVersion == _search.StateVersion) return;
         _restoredGridVersion = _search.StateVersion;
+        _recoverAcceptedSort = true;
         _gridRevision++;
     }
 
