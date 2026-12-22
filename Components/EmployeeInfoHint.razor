@@ -3,7 +3,7 @@
 @using Microsoft.Data.SqlClient
 @implements IDisposable
 
-<span data-employee-id="@EmployeeId" @onmouseenter="LoadAsync" @onfocus="LoadAsync">
+<span data-employee-id="@EmployeeId" @onmouseenter="LoadAsync" @onfocusin="LoadAsync">
     <MudTooltip ShowOnHover="true" ShowOnFocus="true">
         <ChildContent>@ChildContent</ChildContent>
         <TooltipContent>
