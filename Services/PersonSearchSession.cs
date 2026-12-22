@@ -63,6 +63,9 @@ public sealed class PersonSearchSession : IDisposable
     /// <summary>Последний актуальный запрос завершился SQL-ошибкой.</summary>
     public bool Failed { get; private set; }
 
+    /// <summary>После повторного чтения страница снова исчезла; поиск можно повторить.</summary>
+    public bool RecoveryFailed { get; private set; }
+
     /// <summary>Задаёт исходные условия без обращения к БД.</summary>
     public void Initialize(PersonSearchQuery query)
     {
@@ -79,6 +82,7 @@ public sealed class PersonSearchSession : IDisposable
         HasQuery = false;
         Canceled = false;
         Failed = false;
+        RecoveryFailed = false;
         _executedQuery = null;
     }
 
@@ -170,11 +174,41 @@ public sealed class PersonSearchSession : IDisposable
         HasQuery = true;
         Loading = true;
         Failed = false;
+        RecoveryFailed = false;
         Canceled = false;
         try
         {
             var result = await read(query, request, pending.Token);
             if (_disposed || version != _version || pending.IsCancellationRequested) return false;
+            if (result.TotalCount == 0)
+            {
+                request = request with { PageNumber = 1 };
+                result = new PersonSearchDataResult([], 0);
+            }
+            else
+            {
+                var lastPage = 1 + (result.TotalCount - 1) / request.PageSize;
+                if (request.PageNumber > lastPage)
+                {
+                    request = request with { PageNumber = lastPage };
+                    result = await read(query, request, pending.Token);
+                    if (_disposed || version != _version || pending.IsCancellationRequested) return false;
+                    if (result.TotalCount == 0)
+                    {
+                        request = request with { PageNumber = 1 };
+                        result = new PersonSearchDataResult([], 0);
+                    }
+                    else if (request.PageNumber > 1 + (result.TotalCount - 1) / request.PageSize || result.Rows.Count == 0)
+                    {
+                        Failed = true;
+                        RecoveryFailed = true;
+                        Rows = [];
+                        TotalCount = 0;
+                        _executedQuery = null;
+                        return false;
+                    }
+                }
+            }
             Rows = result.Rows;
             TotalCount = result.TotalCount;
             PageNumber = request.PageNumber;

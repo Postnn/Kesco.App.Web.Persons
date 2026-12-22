@@ -412,7 +412,9 @@
             ? "Поиск отменён. Отображены результаты прежнего выполненного поиска."
             : "Поиск отменён. Прежний выполненный поиск не дал совпадений.";
 
-    private void UpdateEmptyText() => _gridOptions.EmptyText = _search.Failed
+    private void UpdateEmptyText() => _gridOptions.EmptyText = _search.RecoveryFailed
+        ? "Страница результатов изменилась. Нажмите «поиск» для повтора."
+        : _search.Failed
         ? "Поиск не выполнен. Подробности ошибки приведены выше."
         : _search.Canceled
             ? "Новый поиск ещё не выполнен. Измените условия и нажмите «поиск»."
