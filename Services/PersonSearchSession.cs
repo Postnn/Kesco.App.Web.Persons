@@ -48,6 +48,12 @@ public sealed class PersonSearchSession : IDisposable
     /// <summary>Актуальный запрос ещё выполняется.</summary>
     public bool Loading { get; private set; }
 
+    /// <summary>Последнее актуальное чтение отменено изменением условий.</summary>
+    public bool Canceled { get; private set; }
+
+    /// <summary>Есть завершённый поиск, чьи результаты можно сохранить при отмене следующего чтения.</summary>
+    public bool HasExecutedQuery => _executedQuery is not null;
+
     /// <summary>Последний актуальный запрос завершился SQL-ошибкой.</summary>
     public bool Failed { get; private set; }
 
@@ -65,6 +71,7 @@ public sealed class PersonSearchSession : IDisposable
         SecondarySortField = null;
         SecondarySortDescending = false;
         HasQuery = false;
+        Canceled = false;
         Failed = false;
         _executedQuery = null;
     }
@@ -74,7 +81,7 @@ public sealed class PersonSearchSession : IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (string.Equals(Query.Search, text, StringComparison.Ordinal)) return;
-        CancelPending();
+        CancelPending(true);
         Query = Query.WithSearchText(text);
     }
 
@@ -120,7 +127,7 @@ public sealed class PersonSearchSession : IDisposable
     public void UpdateQuery(Func<PersonSearchQuery, PersonSearchQuery> update)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        CancelPending();
+        CancelPending(true);
         Query = update(Query);
     }
 
@@ -128,7 +135,7 @@ public sealed class PersonSearchSession : IDisposable
     public void ResetEditable()
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        CancelPending();
+        CancelPending(true);
         Query = Query.ResetEditable();
     }
 
@@ -146,8 +153,7 @@ public sealed class PersonSearchSession : IDisposable
         HasQuery = true;
         Loading = true;
         Failed = false;
-        Rows = [];
-        TotalCount = 0;
+        Canceled = false;
         try
         {
             var result = await read(query, request, pending.Token);
@@ -159,7 +165,12 @@ public sealed class PersonSearchSession : IDisposable
         catch (OperationCanceledException) when (pending.IsCancellationRequested) { }
         catch (SqlException)
         {
-            if (!_disposed && version == _version) Failed = true;
+            if (!_disposed && version == _version)
+            {
+                Failed = true;
+                Rows = [];
+                TotalCount = 0;
+            }
         }
         finally
         {
@@ -179,12 +190,18 @@ public sealed class PersonSearchSession : IDisposable
         _ => null
     };
 
-    private void CancelPending()
+    private void CancelPending(bool markCanceled = false)
     {
+        var canceled = markCanceled && Loading;
         _version++;
         _pending?.Cancel();
         _pending = null;
         Loading = false;
+        if (canceled)
+        {
+            Canceled = true;
+            Failed = false;
+        }
     }
 
     /// <inheritdoc />

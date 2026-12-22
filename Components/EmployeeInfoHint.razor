@@ -1,0 +1,107 @@
+@using Clayzor.Lib.DALC
+@using Clayzor.Lib.Entities.Inventory
+@using Microsoft.Data.SqlClient
+@implements IDisposable
+
+<span data-employee-id="@EmployeeId" @onmouseenter="LoadAsync" @onfocus="LoadAsync">
+    <MudTooltip ShowOnHover="true" ShowOnFocus="true">
+        <ChildContent>@ChildContent</ChildContent>
+        <TooltipContent>
+            @if (_loading)
+            {
+                <span>Загрузка…</span>
+            }
+            else if (_loadFailed)
+            {
+                <span>Не удалось загрузить сведения. Повторите наведение или фокус.</span>
+            }
+            else if (_employee is null)
+            {
+                <span>Сведения недоступны</span>
+            }
+            else
+            {
+                <div><strong>@_employee.Name</strong></div>
+            }
+        </TooltipContent>
+    </MudTooltip>
+</span>
+
+@code {
+    private EmployeeSearchName? _employee;
+    private CancellationTokenSource? _pending;
+    private int _employeeId;
+    private long _version;
+    private bool _loading;
+    private bool _loaded;
+    private bool _loadFailed;
+
+    [Inject(Key = "DS_user")] private DbManager UsersDb { get; set; } = null!;
+
+    /// <summary>Идентификатор сотрудника, не связанный с кодом лица.</summary>
+    [Parameter, EditorRequired] public int EmployeeId { get; set; }
+
+    /// <summary>Подпись сотрудника, для которой показывается подсказка.</summary>
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+
+    /// <inheritdoc />
+    protected override void OnParametersSet()
+    {
+        if (_employeeId == EmployeeId) return;
+        _employeeId = EmployeeId;
+        _version++;
+        var pending = _pending;
+        _pending = null;
+        pending?.Cancel();
+        pending?.Dispose();
+        _employee = null;
+        _loading = false;
+        _loaded = false;
+        _loadFailed = false;
+    }
+
+    private async Task LoadAsync()
+    {
+        if (_loaded || _loading || EmployeeId <= 0) return;
+        var version = ++_version;
+        _pending?.Cancel();
+        _pending?.Dispose();
+        _pending = new();
+        var pending = _pending;
+        _loading = true;
+        _loadFailed = false;
+        try
+        {
+            var employee = (await EmployeeSearchData.ReadNamesAsync(UsersDb, [EmployeeId], pending.Token)).SingleOrDefault();
+            if (version != _version) return;
+            _employee = employee;
+            _loaded = true;
+        }
+        catch (OperationCanceledException) when (pending.IsCancellationRequested) { }
+        catch (SqlException)
+        {
+            if (version == _version)
+            {
+                _loadFailed = true;
+                _loaded = false;
+            }
+        }
+        finally
+        {
+            if (version == _version)
+            {
+                _loading = false;
+                if (ReferenceEquals(_pending, pending)) _pending = null;
+            }
+            pending.Dispose();
+        }
+    }
+
+    /// <inheritdoc />
+    public void Dispose()
+    {
+        _version++;
+        _pending?.Cancel();
+        _pending?.Dispose();
+    }
+}

@@ -1,0 +1,133 @@
+@using System.Globalization
+@using Clayzor.Lib.DALC
+@using Clayzor.Lib.Entities.Persons
+@using Clayzor.Lib.Web.Settings
+@using Microsoft.Data.SqlClient
+@implements IDisposable
+@inject DbManager PersonsDb
+
+@if (Visible)
+{
+    <ClayFilterSection Options="Section">
+        <Header><span>Доп. ограничения</span></Header>
+        <ChildContent>
+            @if (EmployeeLabel is { } employee)
+            {
+                <div>@employee;</div>
+            }
+            @if (Query.ValidAt is { } validAt)
+            {
+                <div>Лица с реквизитами, действующими на @FormatDate(validAt);</div>
+            }
+            @if (Query.CustomsUnion is 0 or 1)
+            {
+                <div>@(Query.CustomsUnion == 1
+                    ? "Лица, зарегистрированные в странах участниках таможенного союза"
+                    : "Лица, не зарегистрированные в странах участниках таможенного союза");</div>
+            }
+            @if (Query.Link is int personId)
+            {
+                <div>@LinkTypeLabel(Query.LinkType) @LinkName(personId);</div>
+            }
+        </ChildContent>
+    </ClayFilterSection>
+}
+
+@code {
+    private static readonly ClayFilterSectionOptions Section = new() { Label = "Доп. ограничения" };
+    private CancellationTokenSource? _pending;
+    private int? _observedPersonId;
+    private string? _linkName;
+    private long _version;
+    private bool _loading;
+    private bool _disposed;
+
+    /// <summary>Внешние ограничения текущего поиска.</summary>
+    [Parameter, EditorRequired] public PersonSearchQuery Query { get; set; } = null!;
+
+    private bool Visible => Query.Employee.HasValue || Query.ValidAt.HasValue || Query.CustomsUnion.HasValue || Query.Link.HasValue;
+
+    private string? EmployeeLabel => Query.Employee switch
+    {
+        -2 => "лица, не являющиеся сотрудниками, имеющими учетную запись",
+        -1 => "лица, не являющиеся сотрудниками",
+        1 => "лица, которые являются сотрудниками",
+        2 => "лица, которые являются сотрудниками, имеющими учетную запись",
+        _ => null
+    };
+
+    private static string LinkTypeLabel(int? type) => type switch
+    {
+        1 => "Работники",
+        2 => "Места работы",
+        21 => "Подчиненные организации",
+        22 => "Головные организации",
+        31 => "Представители",
+        32 => "Руководители",
+        41 => "Собственность",
+        42 => "Владельцы",
+        _ => "Лица, связанные с"
+    };
+
+    private string LinkName(int personId) => string.IsNullOrEmpty(_linkName) ? $"#{personId}" : _linkName;
+
+    private static string FormatDate(DateTime value) => ClayCorporateCulture.Current is { } culture
+        ? culture.FormatDateTime(value, "d")
+        : value.ToString("dd.MM.yyyy", CultureInfo.InvariantCulture);
+
+    /// <inheritdoc />
+    protected override void OnParametersSet()
+    {
+        if (_observedPersonId == Query.Link) return;
+        _observedPersonId = Query.Link;
+        _linkName = null;
+        _loading = false;
+        _version++;
+        var pending = _pending;
+        _pending = null;
+        pending?.Cancel();
+        pending?.Dispose();
+    }
+
+    /// <inheritdoc />
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (_disposed || _loading || _linkName is not null || Query.Link is not > 0) return;
+        var personId = Query.Link.Value;
+        var version = ++_version;
+        var pending = new CancellationTokenSource();
+        _pending = pending;
+        _loading = true;
+        try
+        {
+            var name = await PersonInfoData.ReadNameAsync(PersonsDb, personId, pending.Token);
+            if (_disposed || version != _version || Query.Link != personId) return;
+            _linkName = name ?? "";
+        }
+        catch (OperationCanceledException) when (pending.IsCancellationRequested) { }
+        catch (SqlException)
+        {
+            if (!_disposed && version == _version) _linkName = "";
+        }
+        finally
+        {
+            if (version == _version)
+            {
+                _loading = false;
+                if (ReferenceEquals(_pending, pending)) _pending = null;
+            }
+            pending.Dispose();
+            if (!_disposed && version == _version) await InvokeAsync(StateHasChanged);
+        }
+    }
+
+    /// <inheritdoc />
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        _version++;
+        _pending?.Cancel();
+        _pending?.Dispose();
+    }
+}

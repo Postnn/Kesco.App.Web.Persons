@@ -16,6 +16,7 @@
 }
 else
 {
+    <PersonExternalConstraints Query="Query" />
     <ClayFilterSection Options="TypeSection">
         <Header><ClayCheckbox State="TypeEnabled" StateChanged="SetTypeEnabled" Label="Показывать только"
                               Disabled="TypeLocked" Title="Использовать ограничения по типам лиц при поиске." /></Header>
@@ -104,7 +105,11 @@ else
                 <div>
                     <ClayButton Icon="@Icons.Material.Filled.Remove" Text="Удалить из критерия поиска"
                                 Disabled="UsersLocked" OnClick="@(() => RemoveEmployee(id))" />
-                    <span>@EmployeeName(id)</span>
+                    <EmployeeInfoHint EmployeeId="id">
+                        <a href="@EmployeeUrl(id)" data-employee-id="@id" target="_blank" rel="noopener"
+                           @onclick:preventDefault @onclick:stopPropagation
+                           @onclick="@(() => OpenEmployeeAsync(id))">@EmployeeName(id)</a>
+                    </EmployeeInfoHint>
                 </div>
             }
             @if (Query.ResponsibleEmployees?.Count == 0)
@@ -182,6 +187,9 @@ else
     /// <summary>Текущий сотрудник, от ролей которого зависит выбор проекта.</summary>
     [Parameter, EditorRequired] public Employee CurrentUser { get; set; } = null!;
 
+    /// <summary>Уведомляет владельца об изменении условий и возможной отмене чтения.</summary>
+    [Parameter] public EventCallback OnQueryChanged { get; set; }
+
     /// <summary>Сброс только редактируемых условий.</summary>
     [Parameter] public EventCallback OnReset { get; set; }
 
@@ -192,6 +200,7 @@ else
     [Inject(Key = "DS_user")] private DbManager UsersDb { get; set; } = null!;
     [Inject] private IConfiguration Config { get; set; } = null!;
     [Inject] private ClaySelectAdvancedSearchService AdvancedSearch { get; set; } = null!;
+    [Inject] private ClayFormWindowService Windows { get; set; } = null!;
     [Inject] private ISnackbar Snackbar { get; set; } = null!;
 
     private PersonSearchQuery Query => Search.Query;
@@ -255,6 +264,7 @@ else
     {
         Search.UpdateQuery(update);
         SyncOptions();
+        OnQueryChanged.InvokeAsync();
     }
 
     private void SyncOptions()
@@ -458,6 +468,20 @@ else
     {
         if (ThemesLocked) return;
         Update(query => query with { Themes = (query.Themes ?? []).Where(item => item != id).ToArray() });
+    }
+
+    private string EmployeeUrl(int id) => QueryHelpers.AddQueryString(Config["URI_user_form"] ?? "", "id", id.ToString());
+
+    private async Task OpenEmployeeAsync(int id)
+    {
+        if (id <= 0 || _disposed) return;
+        if (string.IsNullOrWhiteSpace(Config["URI_user_form"]))
+        {
+            Snackbar.Add("Не настроен адрес карточки сотрудника.", Severity.Error);
+            return;
+        }
+        if (!await Windows.OpenAsync(EmployeeUrl(id), $"persons-employee-{id}", _lifetime.Token) && !_disposed)
+            Snackbar.Add("Не удалось открыть карточку сотрудника.", Severity.Error);
     }
 
     private string EmployeeName(int id) => _employeeNames.GetValueOrDefault(id) ?? $"#{id}";
