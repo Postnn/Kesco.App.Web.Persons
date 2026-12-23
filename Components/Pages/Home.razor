@@ -75,7 +75,7 @@
                                 {
                                     <ClayAlert Severity="Severity.Warning" Message="@deliveryError" />
                                 }
-                                @if (_search.Failed)
+                                @if (_search.Failed && !_search.RecoveryFailed)
                                 {
                                     <div class="clay-search-summary">Поиск не выполнен. Подробности ошибки приведены выше.</div>
                                 }
@@ -305,12 +305,12 @@
     }
 
     private Task SearchKeyAsync(KeyboardEventArgs args) =>
-        _ready && args is { Key: "Enter", Repeat: false, AltKey: false, CtrlKey: false, MetaKey: false, ShiftKey: false }
+        _ready && !_search.Loading && args is { Key: "Enter", Repeat: false, AltKey: false, CtrlKey: false, MetaKey: false, ShiftKey: false }
             ? SearchAsync() : Task.CompletedTask;
 
     private async Task SearchAsync()
     {
-        if (!_ready || _returning) return;
+        if (!_ready || _returning || _search.Loading) return;
         var pending = _search.EnterAsync(ReadPageAsync, _gridOptions.PageSize, _lifetime.Token);
         UpdateEmptyText();
         await pending;
@@ -321,7 +321,12 @@
 
     private async Task ChangePageAsync(ClayDataQuery query)
     {
-        if (!_ready || _returning || _entry is not { } entry) return;
+        if (!_ready || _entry is not { } entry) return;
+        if (_returning)
+        {
+            RestoreAcceptedGrid();
+            return;
+        }
         var version = _loadVersion;
         RestoreAcceptedSort(query);
         var previousPageSize = _search.PageSize;
@@ -384,13 +389,19 @@
         !_disposed && version == _loadVersion && ReferenceEquals(entry, _entry) &&
         string.Equals(_loadedAddress, Navigation.Uri, StringComparison.Ordinal);
 
+    private void RestoreAcceptedGrid()
+    {
+        _gridOptions.PageSize = _search.PageSize;
+        _recoverAcceptedSort = true;
+        _gridRevision++;
+    }
+
     private void SyncGridState()
     {
         _gridOptions.PageSize = _search.PageSize;
-        if (!_search.Canceled || _restoredGridVersion == _search.StateVersion) return;
+        if ((!_search.Canceled && !_search.Failed) || _restoredGridVersion == _search.StateVersion) return;
         _restoredGridVersion = _search.StateVersion;
-        _recoverAcceptedSort = true;
-        _gridRevision++;
+        RestoreAcceptedGrid();
     }
 
     private void FilterQueryChanged()
