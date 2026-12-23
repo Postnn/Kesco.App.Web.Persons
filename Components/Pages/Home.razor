@@ -64,7 +64,7 @@
             </div>
             <ClayTreePanel TreeLabel="Дополнительные параметры">
                 <Tree>
-                    <PersonSearchFilters Search="_search" CurrentUser="CurrentUser!" OnReset="Reset" />
+                    <PersonSearchFilters Search="_search" CurrentUser="CurrentUser!" OnQueryChanged="FilterQueryChanged" OnReset="Reset" />
                 </Tree>
                 <Details>
                     <div class="clay-search-results">
@@ -75,13 +75,21 @@
                                 {
                                     <ClayAlert Severity="Severity.Warning" Message="@deliveryError" />
                                 }
-                                @if (_search.Failed)
+                                @if (_search.Failed && !_search.RecoveryFailed)
                                 {
                                     <div class="clay-search-summary">Поиск не выполнен. Подробности ошибки приведены выше.</div>
                                 }
-                                <ClayGrid TEntity="PersonSearchRow" Items="_search.Rows" Options="_gridOptions"
+                                else if (_search.Canceled)
+                                {
+                                    <div class="clay-search-summary">@CanceledSummary</div>
+                                }
+                                else if (_search.Loading)
+                                {
+                                    <div class="clay-search-summary">Загрузка результатов…</div>
+                                }
+                                <ClayGrid @key="_gridRevision" TEntity="PersonSearchRow" Items="_search.Rows" Options="_gridOptions"
                                           Loading="_search.Loading" TotalCount="_search.TotalCount" PageNumber="_search.PageNumber"
-                                          OnQueryChanged="ChangePageAsync" RowActions="ResultActions">
+                                          OnQueryChanged="ChangePageAsync" OnRowActivate="@(async (PersonSearchRow row) => await OpenPersonAsync(row.Id))" RowActions="ResultActions">
                                     <ColumnDefs>
                                         <ClayColumnDef ColumnId="1" SqlName="Nickname" SortName="Nickname, ID" DisplayName="Псевдоним" />
                                         <ClayColumnDef ColumnId="2" SqlName="INN" DisplayName="ИНН" />
@@ -122,6 +130,12 @@
     private readonly PersonSearchSession _search = new();
     private readonly CancellationTokenSource _lifetime = new();
     private CancellationTokenSource? _pending;
+    private CancellationTokenSource? _returnPending;
+    private CancellationTokenSource? _pageSizePending;
+    private readonly SemaphoreSlim _pageSizeSaveGate = new(1, 1);
+    private int _pageSizeSaveVersion;
+    private int _gridRevision;
+    private long _restoredGridVersion = -1;
     private string? _loadedAddress;
     private bool _loadPending;
     private int _loadVersion;
@@ -137,17 +151,20 @@
     private ClayText? _searchText;
     private PersonDialogEntry? _entry;
     private PersonEditorPreferences _preferences = PersonEditorPreferences.Default;
+    private int _storedPageSize = PersonEditorPreferences.Default.PageSize;
+    private bool _recoverAcceptedSort;
     private string? _requestId;
     private bool _initialLoading = true;
     private bool _ready;
     private bool _returning;
+    private int _returnOperationVersion;
     private bool _disposed;
     private string? _message;
 
     private RenderFragment<PersonSearchRow>? ResultActions => _entry?.Return == PersonReturnMode.Browse
         ? null
-        : row => @<ClayButton Icon="@Icons.Material.Filled.ArrowBack" Text="Выбрать"
-                             Disabled="@(_returning || _entry?.CanDeliver == false)" OnClick="@(() => ReturnAsync(row))" />;
+        : row => @<span @onclick:stopPropagation="true"><ClayButton Icon="@Icons.Material.Filled.ArrowBack" Text="Выбрать"
+                             Disabled="@(_returning || _search.Loading || _entry?.CanDeliver == false)" OnClick="@(() => ReturnAsync(row))" /></span>;
 
     /// <inheritdoc />
     protected override void OnInitialized() => Navigation.LocationChanged += LocationChanged;
@@ -173,6 +190,13 @@
         _pending?.Cancel();
         _pending?.Dispose();
         _pending = null;
+        _returnPending?.Cancel();
+        _returnPending?.Dispose();
+        _returnPending = null;
+        _pageSizePending?.Cancel();
+        _pageSizePending?.Dispose();
+        _pageSizePending = null;
+        _pageSizeSaveVersion++;
         _loadVersion++;
         _loadedAddress = address;
         _loadPending = true;
@@ -180,10 +204,13 @@
         _requestId = null;
         CurrentUser = null;
         _preferences = PersonEditorPreferences.Default;
+        _storedPageSize = _preferences.PageSize;
+        _recoverAcceptedSort = false;
         _gridOptions.PageSize = _preferences.PageSize;
         _search.Initialize(new PersonSearchQuery());
         _ready = false;
         _returning = false;
+        _returnOperationVersion++;
         _initialLoading = true;
         _message = null;
     }
@@ -212,6 +239,7 @@
             }
             _preferences = await PersonSettingsData.LoadAsync(UsersDb, _entry.Clid, pending.Token);
             if (version != _loadVersion) return;
+            _storedPageSize = _preferences.PageSize;
             _gridOptions.PageSize = _preferences.PageSize;
             _search.Initialize(request.WithDefaults(_preferences.Search).Query);
             SearchOptions.Disabled = _search.Query.IsLocked("Search");
@@ -254,60 +282,156 @@
         {
             WhereSearch = selected == true ? query.WhereSearch | flag : query.WhereSearch & ~flag
         });
+        SyncGridState();
+        UpdateEmptyText();
     }
 
     private void SetHowSearch(int value)
     {
         if (!_search.Query.IsLocked("PersonHowSearch"))
+        {
             _search.UpdateQuery(query => query with { HowSearch = value });
+            SyncGridState();
+            UpdateEmptyText();
+        }
     }
 
     private void EditSearch(string? text)
     {
-        if (!_search.Query.IsLocked("Search")) _search.EditSearch(text);
+        if (_search.Query.IsLocked("Search")) return;
+        _search.EditSearch(text);
+        SyncGridState();
+        UpdateEmptyText();
     }
 
     private Task SearchKeyAsync(KeyboardEventArgs args) =>
-        _ready && args is { Key: "Enter", Repeat: false, AltKey: false, CtrlKey: false, MetaKey: false, ShiftKey: false }
+        _ready && !_search.Loading && args is { Key: "Enter", Repeat: false, AltKey: false, CtrlKey: false, MetaKey: false, ShiftKey: false }
             ? SearchAsync() : Task.CompletedTask;
 
     private async Task SearchAsync()
     {
-        if (!_ready || _returning) return;
-        await _search.EnterAsync(ReadPageAsync, _gridOptions.PageSize, _lifetime.Token);
+        if (!_ready || _returning || _search.Loading) return;
+        var pending = _search.EnterAsync(ReadPageAsync, _gridOptions.PageSize, _lifetime.Token);
+        UpdateEmptyText();
+        await pending;
+        SyncGridState();
         UpdateEmptyText();
         if (!_disposed) await InvokeAsync(StateHasChanged);
     }
 
     private async Task ChangePageAsync(ClayDataQuery query)
     {
-        if (!_ready || _returning) return;
-        _gridOptions.PageSize = query.PageSize;
-        await _search.ChangePageAsync(ReadPageAsync, query, _lifetime.Token);
-        await SavePageSizeAsync(query.PageSize);
+        if (!_ready || _entry is not { } entry) return;
+        if (_returning)
+        {
+            RestoreAcceptedGrid();
+            return;
+        }
+        var version = _loadVersion;
+        RestoreAcceptedSort(query);
+        var previousPageSize = _search.PageSize;
+        var pending = _search.ChangePageAsync(ReadPageAsync, query, _lifetime.Token);
+        UpdateEmptyText();
+        var accepted = await pending;
+        SyncGridState();
+        if (accepted && query.PageSize != previousPageSize && IsAddressCurrent(version, entry))
+            await SavePageSizeAsync(version, entry, query.PageSize);
         UpdateEmptyText();
         if (!_disposed) await InvokeAsync(StateHasChanged);
     }
 
-    private async Task SavePageSizeAsync(int pageSize)
+    private async Task SavePageSizeAsync(int version, PersonDialogEntry entry, int pageSize)
     {
-        if (_entry is null || pageSize <= 0 || pageSize == _preferences.PageSize) return;
-        var current = _preferences with { PageSize = pageSize };
-        var result = await PersonSettingsData.SaveAsync(UsersDb, _entry.Clid, _preferences, current, _lifetime.Token);
-        if (result.Success) _preferences = current;
-        else if (!_disposed)
-            Snackbar.Add("Размер страницы применён к поиску, но не сохранён. Подробности ошибки приведены выше.", Severity.Warning);
+        if (pageSize <= 0) return;
+        var saveVersion = ++_pageSizeSaveVersion;
+        var pending = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+        _pageSizePending = pending;
+        var entered = false;
+        try
+        {
+            await _pageSizeSaveGate.WaitAsync(pending.Token);
+            entered = true;
+            if (!IsAddressCurrent(version, entry) || saveVersion != _pageSizeSaveVersion) return;
+            var original = _preferences with { PageSize = _storedPageSize };
+            var current = original with { PageSize = pageSize };
+            var result = await PersonSettingsData.SaveAsync(UsersDb, entry.Clid, original, current, pending.Token);
+            if (!IsAddressCurrent(version, entry)) return;
+            if (result.Success) _storedPageSize = pageSize;
+            if (saveVersion != _pageSizeSaveVersion) return;
+            if (result.Success) _preferences = current;
+            else Snackbar.Add("Размер страницы применён к поиску, но не сохранён. Подробности ошибки приведены выше.", Severity.Warning);
+        }
+        catch (OperationCanceledException) when (_disposed || !IsAddressCurrent(version, entry) || pending.IsCancellationRequested) { }
+        finally
+        {
+            if (entered) _pageSizeSaveGate.Release();
+            if (ReferenceEquals(_pageSizePending, pending)) _pageSizePending = null;
+            pending.Dispose();
+        }
+    }
+
+    private void RestoreAcceptedSort(ClayDataQuery query)
+    {
+        if (!_recoverAcceptedSort) return;
+        if (query.SortColumns.Count > 0)
+        {
+            _recoverAcceptedSort = false;
+            return;
+        }
+        query.SortColumns.Add(new SortColumn(_search.SortField == PersonSearchSortField.Inn ? "INN" : "Nickname, ID",
+            _search.SortDescending));
+        if (_search.SecondarySortField is { } secondary)
+            query.SortColumns.Add(new SortColumn(secondary == PersonSearchSortField.Inn ? "INN" : "Nickname, ID",
+                _search.SecondarySortDescending));
+    }
+
+    private bool IsAddressCurrent(int version, PersonDialogEntry entry) =>
+        !_disposed && version == _loadVersion && ReferenceEquals(entry, _entry) &&
+        string.Equals(_loadedAddress, Navigation.Uri, StringComparison.Ordinal);
+
+    private void RestoreAcceptedGrid()
+    {
+        _gridOptions.PageSize = _search.PageSize;
+        _recoverAcceptedSort = true;
+        _gridRevision++;
+    }
+
+    private void SyncGridState()
+    {
+        _gridOptions.PageSize = _search.PageSize;
+        if ((!_search.Canceled && !_search.Failed) || _restoredGridVersion == _search.StateVersion) return;
+        _restoredGridVersion = _search.StateVersion;
+        RestoreAcceptedGrid();
+    }
+
+    private void FilterQueryChanged()
+    {
+        SyncGridState();
+        UpdateEmptyText();
     }
 
     private void Reset()
     {
         _search.ResetEditable();
+        SyncGridState();
         UpdateEmptyText();
     }
 
-    private void UpdateEmptyText() => _gridOptions.EmptyText = _search.Failed
+    private string CanceledSummary => !_search.HasExecutedQuery
+        ? "Поиск отменён. Нажмите «поиск» для получения результатов."
+        : _search.TotalCount > 0
+            ? "Поиск отменён. Отображены результаты прежнего выполненного поиска."
+            : "Поиск отменён. Прежний выполненный поиск не дал совпадений.";
+
+    private void UpdateEmptyText() => _gridOptions.EmptyText = _search.RecoveryFailed
+        ? "Страница результатов изменилась. Нажмите «поиск» для повтора."
+        : _search.Failed
         ? "Поиск не выполнен. Подробности ошибки приведены выше."
-        : "По данному критерию лица не найдены. Измените условия поиска.";
+        : _search.Canceled
+            ? "Новый поиск ещё не выполнен. Измените условия и нажмите «поиск»."
+            : _search.Loading && !_search.HasExecutedQuery
+                ? "Загрузка результатов…"
+                : "По данному критерию лица не найдены. Измените условия поиска.";
 
     private string PersonUrl(int id)
     {
@@ -320,60 +444,81 @@
 
     private async Task OpenPersonAsync(int id)
     {
-        if (_entry?.Return != PersonReturnMode.Browse || _returning) return;
+        if (_entry is null || _returning || _disposed || id <= 0) return;
         if (!await Windows.OpenAsync(PersonUrl(id), FormattableString.Invariant($"persons-dossier-{id}"), _lifetime.Token))
             Snackbar.Add("Не удалось открыть досье лица", Severity.Error);
     }
 
     private async Task ReturnAsync(PersonSearchRow row)
     {
-        if (_entry?.Return == PersonReturnMode.Browse || _returning || _disposed) return;
-        if (!_entry.CanDeliver)
+        if (_entry is not { } entry || entry.Return == PersonReturnMode.Browse || _returning || _disposed) return;
+        if (!entry.CanDeliver)
         {
-            Snackbar.Add(_entry.DeliveryError ?? "Канал передачи результата недоступен.", Severity.Error);
+            Snackbar.Add(entry.DeliveryError ?? "Канал передачи результата недоступен.", Severity.Error);
             return;
         }
+        if (_search.CaptureSelection(row) is not { } selection) return;
+        var version = _loadVersion;
+        var requestId = _requestId;
+        bool IsCurrent() => IsAddressCurrent(version, entry) &&
+            string.Equals(requestId, _requestId, StringComparison.Ordinal) && _search.IsSelectionCurrent(selection);
+        if (!IsCurrent()) return;
+        var pending = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+        _returnPending = pending;
+        var operationVersion = ++_returnOperationVersion;
+        var delivered = false;
         _returning = true;
         try
         {
-            if (!await PersonSearchData.CanSelectAsync(Db, _search.SelectionQuery, row.Id, _lifetime.Token))
+            if (!await PersonSearchData.CanSelectAsync(Db, selection.Query, selection.Row.Id, pending.Token))
             {
+                if (!IsCurrent()) return;
                 _returning = false;
                 Snackbar.Add("Выбранное лицо уже не соответствует условиям или недоступно. Обновите поиск.", Severity.Warning);
                 return;
             }
-            var choice = new PersonChoice(row.Id, row.Name);
-            var sent = _entry.Return switch
+            if (!IsCurrent()) return;
+            var choice = new PersonChoice(selection.Row.Id, selection.Row.Name);
+            var sent = entry.Return switch
             {
                 PersonReturnMode.Clay => await JS.InvokeAsync<bool>("claySelectAdvancedSearch.returnValue",
-                    _lifetime.Token, _requestId, _entry.ReturnFormat == "items"
-                        ? new[] { new { value = row.Id, label = row.Name } }
-                        : row.Id),
+                    pending.Token, requestId, entry.ReturnFormat == "items"
+                        ? new[] { new { value = selection.Row.Id, label = selection.Row.Name } }
+                        : selection.Row.Id),
                 PersonReturnMode.Mvc => await ClayDialogResult.ReturnAsync(JS, Navigation, Config,
-                    new[] { new { value = row.Id.ToString(CultureInfo.InvariantCulture), label = choice.Label } }, false),
+                    new[] { new { value = selection.Row.Id.ToString(CultureInfo.InvariantCulture), label = choice.Label } }, false),
                 _ => await ClayDialogResult.ReturnAsync(JS, Navigation, Config,
                     PersonDialogResult.LegacyText(choice), false)
             };
-            if (!sent)
+            delivered = sent;
+            if (!sent && IsCurrent())
             {
                 _returning = false;
                 Snackbar.Add("Не удалось вернуть значение в форму-источник", Severity.Error);
             }
         }
-        catch (OperationCanceledException) when (_disposed) { }
+        catch (OperationCanceledException) when (_disposed || version != _loadVersion || pending.IsCancellationRequested) { }
         catch (SqlException)
         {
+            if (!IsCurrent()) return;
             _returning = false;
             Snackbar.Add("Не удалось проверить выбранное лицо. Подробности ошибки приведены выше.", Severity.Error);
         }
         catch (JSException)
         {
+            if (!IsCurrent()) return;
             _returning = false;
             Snackbar.Add("Исходное окно недоступно", Severity.Error);
         }
         catch (JSDisconnectedException)
         {
-            _returning = false;
+            if (IsCurrent()) _returning = false;
+        }
+        finally
+        {
+            if (!delivered && operationVersion == _returnOperationVersion && IsAddressCurrent(version, entry)) _returning = false;
+            if (ReferenceEquals(_returnPending, pending)) _returnPending = null;
+            pending.Dispose();
         }
     }
 
@@ -404,6 +549,9 @@
         _disposed = true;
         Navigation.LocationChanged -= LocationChanged;
         _pending?.Cancel();
+        _returnPending?.Cancel();
+        _pageSizePending?.Cancel();
+        _pageSizeSaveVersion++;
         _search.Dispose();
         _lifetime.Cancel();
         _lifetime.Dispose();
