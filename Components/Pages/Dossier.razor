@@ -6,9 +6,11 @@
 @using Clayzor.Lib.Entities.Persons
 @using Kesco.App.Web.Persons.Services
 @using Microsoft.Data.SqlClient
+@using Microsoft.AspNetCore.WebUtilities
 @implements IDisposable
 @inject NavigationManager Navigation
 @inject AuthenticationStateProvider Auth
+@inject IConfiguration Config
 
 <PageTitle>@_title</PageTitle>
 <ClayPageHeader Title="@_title" />
@@ -29,7 +31,16 @@
                     @if (_entry.EmployeeId.HasValue)
                     {
                         <dt>Сотрудник</dt>
-                        <dd>@_entry.EmployeeId @_entry.EmployeeName</dd>
+                        <dd>
+                            @if (EmployeeUrl(_entry.EmployeeId.Value) is { } userUrl)
+                            {
+                                <MudLink Href="@userUrl">@_entry.EmployeeId @_entry.EmployeeName</MudLink>
+                            }
+                            else
+                            {
+                                @_entry.EmployeeId @_entry.EmployeeName
+                            }
+                        </dd>
                     }
                 </dl>
             </section>
@@ -40,7 +51,18 @@
         }
         else if (_entry?.Status == PersonDossierEntryStatus.EmployeeWithoutPerson)
         {
-            <MudAlert Severity="Severity.Info">Сотрудник не связан с физическим лицом.</MudAlert>
+            <MudAlert Severity="Severity.Info">
+                <div>@_title</div>
+                <div>Сотрудник не связан с физическим лицом.</div>
+                @if (_entry.EmployeeId is > 0 && EmployeeUrl(_entry.EmployeeId.Value) is { } userUrl)
+                {
+                    <MudLink Href="@userUrl">Открыть карточку сотрудника в Users</MudLink>
+                }
+                else
+                {
+                    <span>Адрес карточки сотрудника в Users не настроен.</span>
+                }
+            </MudAlert>
         }
         else if (_entry is not null)
         {
@@ -159,6 +181,9 @@
         _title = message;
         _loading = false;
     }
+
+    private string? EmployeeUrl(int employeeId) => string.IsNullOrWhiteSpace(Config["URI_user_form"])
+        ? null : QueryHelpers.AddQueryString(Config["URI_user_form"]!, "id", employeeId.ToString());
 
     private static string Message(PersonDossierEntryStatus status) => status switch
     {

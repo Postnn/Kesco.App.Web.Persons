@@ -1,0 +1,270 @@
+@page "/Requisites"
+@page "/Requisites.aspx"
+@page "/Requisites/Index"
+@using Clayzor.Lib.DALC
+@using Clayzor.Lib.Entities.Inventory
+@using Clayzor.Lib.Entities.Persons
+@using Clayzor.Lib.Web.Controls.Services
+@using Clayzor.Lib.Web.DBSelect.Persons
+@using Kesco.App.Web.Persons.Services
+@using Microsoft.Data.SqlClient
+@implements IDisposable
+@inject NavigationManager Navigation
+@inject AuthenticationStateProvider Auth
+@inject IJSRuntime JS
+@inject IConfiguration Config
+@inject IDialogService Dialogs
+@inject PersonSaveOperationSession SaveSession
+
+<PageTitle>Реквизиты юридического лица</PageTitle>
+<ClayPageHeader Title="Реквизиты юридического лица" />
+<ClayEntityForm Loading="_busy" LoadingText="Загрузка реквизитов…">
+    <Toolbar>
+        <ClayToolbar>
+            <ClayToolbarButton Options="_accept" Disabled="_busy || !_ready || !CanWrite" OnClick="AcceptAsync" />
+            @if (CanDelete)
+            {
+                <ClayToolbarButton Options="_delete" Disabled="_busy" OnClick="DeleteAsync" />
+            }
+            <ClayToolbarButton Options="_cancel" Disabled="_busy" OnClick="CancelAsync" />
+        </ClayToolbar>
+    </Toolbar>
+    <ChildContent>
+        @if (_error is not null) { <ClayAlert Severity="Severity.Warning" Message="@_error" /> }
+        @if (_ready && _card is not null)
+        {
+            <ClayEditorFocusScope Label="Реквизиты юридического лица" Ready="_ready" Inert="_busy || !CanWrite">
+                <div class="d-flex flex-wrap gap-3">
+                    <ClayConfirmedDateInput Date="_card.От" DateChanged="value => _card.От = value" Label="С" Editable="true" Clearable="true" Variant="Variant.Outlined" />
+                    <ClayConfirmedDateInput Date="_card.До" DateChanged="value => _card.До = value" Label="По" Editable="true" Clearable="true" Variant="Variant.Outlined" />
+                </div>
+                <ClayDropDownList TItem="PersonFilterLookup" TValue="int?" Items="LegalForms"
+                    ValueSelector="@(item => (int?)item.Id)" TextSelector="@(item => item.Name)"
+                    Value="_card.КодОргПравФормы" ValueChanged="ChangeForm" Options="_formOptions" />
+                <ClayTextBox Value="_card.КраткоеНазваниеРус" ValueChanged="value => ChangeShortRus(value)" Options="_shortRus" />
+                <ClayTextBox Value="_card.КраткоеНазваниеРусРП" ValueChanged="value => _card.КраткоеНазваниеРусРП = value" Options="_shortGen" />
+                <ClayTextBox Value="_card.КраткоеНазваниеЛат" ValueChanged="value => _card.КраткоеНазваниеЛат = value" Options="_shortLat" />
+                <ClayTextArea Value="_card.ПолноеНазвание" ValueChanged="value => ChangeFullName(value)" Options="_fullName" />
+                <ClayTextBox Value="_card.ОКОНХ" ValueChanged="value => _card.ОКОНХ = value" Options="_okonh" />
+                <ClayTextBox Value="_card.ОКВЭД" ValueChanged="value => _card.ОКВЭД = value" Options="_okved" />
+                <ClayTextBox Value="_card.КПП" ValueChanged="value => _card.КПП = value" Options="_kpp" />
+                <ClayTextBox Value="_card.КодЖД" ValueChanged="value => _card.КодЖД = value" Options="_rwid" />
+                <ClayTextBox Value="_card.АдресЮридический" ValueChanged="value => _card.АдресЮридический = value" Options="_address" />
+                <ClayTextBox Value="_card.АдресЮридическийЛат" ValueChanged="value => _card.АдресЮридическийЛат = value" Options="_addressLat" />
+            </ClayEditorFocusScope>
+        }
+    </ChildContent>
+</ClayEntityForm>
+
+@code {
+    private readonly ClayToolbarButtonOptions _accept = new() { Text = "ОК", Icon = Icons.Material.Filled.Check, Color = Color.Primary, Variant = Variant.Filled };
+    private readonly ClayToolbarButtonOptions _cancel = new() { Text = "Отмена", Icon = Icons.Material.Filled.Cancel };
+    private readonly ClayToolbarButtonOptions _delete = new() { Text = "Удалить", Icon = Icons.Material.Filled.Delete, Color = Color.Error };
+    private readonly ClayDropDownListOptions _formOptions = new() { Label = "Организационно-правовая форма" };
+    private readonly ClayTextBoxOptions _shortRus = new() { Label = "Краткое название", MaxLength = 200, Immediate = true };
+    private readonly ClayTextBoxOptions _shortGen = new() { Label = "Краткое название в родительном падеже", MaxLength = 200, Immediate = true };
+    private readonly ClayTextBoxOptions _shortLat = new() { Label = "Краткое название (латиница)", MaxLength = 200, Immediate = true };
+    private readonly ClayTextAreaOptions _fullName = new() { Label = "Полное название", MaxLength = 300, Lines = 2, Immediate = true };
+    private readonly ClayTextBoxOptions _okonh = new() { Label = "ОКОНХ", MaxLength = 5, Immediate = true };
+    private readonly ClayTextBoxOptions _okved = new() { Label = "ОКВЭД", MaxLength = 8, Immediate = true };
+    private readonly ClayTextBoxOptions _kpp = new() { Label = "КПП", MaxLength = 20, Immediate = true };
+    private readonly ClayTextBoxOptions _rwid = new() { Label = "Код ЖД", MaxLength = 35, Immediate = true };
+    private readonly ClayTextBoxOptions _address = new() { Label = "Юридический адрес", MaxLength = 300, Immediate = true };
+    private readonly ClayTextBoxOptions _addressLat = new() { Label = "Юридический адрес (латиница)", MaxLength = 300, Immediate = true };
+    private readonly CancellationTokenSource _lifetime = new();
+    private JuridicalCardForSave? _card;
+    private JuridicalRequisitesRequest? _request;
+    private JuridicalPersonReadResult? _loaded;
+    private IReadOnlyList<PersonFilterLookup> _forms = [];
+    private string _shortPrefix = "";
+    private string _fullPrefix = "";
+    private string? _error;
+    private string? _sourceAddress;
+    private bool _busy = true;
+    private bool _ready;
+    private bool _loadPending;
+    private bool _disposed;
+
+    [Parameter] public JuridicalCardForSave? InitialCard { get; set; }
+    [Parameter] public bool Embedded { get; set; }
+    [Parameter] public EventCallback<JuridicalCardForSave> OnAccepted { get; set; }
+    [Parameter] public EventCallback OnCanceled { get; set; }
+    [Inject(Key = "DS_person")] private DbManager Persons { get; set; } = null!;
+    [Inject(Key = "DS_user")] private DbManager Users { get; set; } = null!;
+    [Inject(Key = "incorporationForm")] private PersonFilterLookupDataSource FormData { get; set; } = null!;
+    private bool Existing => _card?.КодЛица > 0;
+    private bool CanWrite => !Existing || _loaded?.AccessLevel >= (int)PersonAccessLevel.ResponsibleForPerson;
+    private bool CanDelete => CanWrite && _card?.WhatDo == SaveAction.РедактироватьКарточку && _loaded?.CardCount > 1;
+    private IEnumerable<PersonFilterLookup> LegalForms => _forms.Where(item => item.PersonKind is null or 1);
+
+    /// <inheritdoc />
+    protected override void OnParametersSet()
+    {
+        if (Embedded)
+        {
+            if (ReferenceEquals(_card, InitialCard)) return;
+            _card = InitialCard is null ? new() { WhatDo = SaveAction.СоздатьЛицо, КодТерритории = 188 } : Clone(InitialCard);
+            _ready = true;
+            _busy = false;
+            return;
+        }
+        var address = Navigation.Uri;
+        if (_sourceAddress == address) return;
+        _sourceAddress = address;
+        _ready = false;
+        _busy = true;
+        try { _request = JuridicalRequisitesRequest.Parse(new Uri(address)); _loadPending = true; }
+        catch (FormatException error) { _error = error.Message; _busy = false; }
+    }
+
+    /// <inheritdoc />
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!_loadPending) return;
+        _loadPending = false;
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        if (_request is null) return;
+        _busy = true;
+        _error = null;
+        try
+        {
+            _loaded = await JuridicalPersonData.ReadAsync(Persons, _request.CardId, _request.PersonId,
+                true, _request.AreaId, _lifetime.Token);
+            if (_loaded is null) { _error = "Лицо или версия не найдены либо принадлежат другому владельцу."; return; }
+            _card = _loaded.Card;
+            _forms = (await FormData.GetAllAsync(_lifetime.Token)).ToArray();
+            InitializePrefixes();
+            _ready = true;
+        }
+        catch (SqlException) { _error = "Не удалось загрузить реквизиты. Подробности ошибки приведены выше."; }
+        finally { _busy = false; }
+    }
+
+    private async Task AcceptAsync()
+    {
+        if (_busy || !_ready || _card is null || !CanWrite) return;
+        var errors = JuridicalPersonRules.Validate(_card, !Embedded);
+        if (errors.Count > 0) { _error = string.Join(" ", errors); return; }
+        if (Embedded || !Existing)
+        {
+            _busy = true;
+            try
+            {
+                var local = Clone(_card);
+                if (Embedded) await OnAccepted.InvokeAsync(local);
+                else if (!await ClayDialogResult.ReturnAsync(JS, Navigation, Config, LocalValue(local), false))
+                    _error = "Не удалось вернуть локальные реквизиты.";
+            }
+            finally { _busy = false; }
+            return;
+        }
+        _busy = true;
+        _error = null;
+        try
+        {
+            var operation = await SaveSession.RunAsync(async token =>
+            {
+                var login = (await Auth.GetAuthenticationStateAsync()).User.Identity?.Name;
+                return await PersonCardSaveData.SaveAsync(Persons, Users, login,
+                    JuridicalPersonRules.ForSave(_card, true), null, true, token);
+            }, _lifetime.Token);
+            if (operation is null) return;
+            if (operation.Status == PersonSaveStatus.Saved)
+            {
+                if (!await ClayDialogResult.ReturnAsync(JS, Navigation, Config, operation.NewId, false))
+                    _error = "Реквизиты сохранены, но результат не передан. Повторная запись не будет выполнена.";
+            }
+            else _error = operation.Status == PersonSaveStatus.Issues
+                ? "Совпадения не подтверждены. Проверьте данные."
+                : "Версия не сохранена: данные изменились или недостаточно прав.";
+        }
+        catch (PersonSaveUnknownOutcomeException) { _error = "Исход записи неизвестен. Не повторяйте сохранение."; }
+        catch (SqlException) { _error = "Не удалось сохранить реквизиты. Подробности ошибки приведены выше."; }
+        finally { _busy = false; }
+    }
+
+    private async Task DeleteAsync()
+    {
+        if (!CanDelete || _busy || _card is null) return;
+        _busy = true;
+        try
+        {
+            var parameters = new DialogParameters<ConfirmDialog>
+            {
+                { item => item.Title, "Удаление версии реквизитов" },
+                { item => item.Message, "Удалить выбранную версию? Остальные версии сохранятся." },
+                { item => item.ConfirmText, "Удалить" }, { item => item.CancelText, "Отмена" }
+            };
+            var dialog = await Dialogs.ShowExAsync<ConfirmDialog>("Удаление версии реквизитов", parameters,
+                new DialogOptionsEx { DragMode = MudDialogDragMode.Simple, BackdropClick = false });
+            if ((await dialog.Result).Canceled) return;
+            var login = (await Auth.GetAuthenticationStateAsync()).User.Identity?.Name;
+            var result = await JuridicalPersonData.DeleteAsync(Persons, Users, login,
+                _card.КодКарточки, _card.КодЛица, _lifetime.Token);
+            if (result.Status == PersonSaveStatus.Saved)
+                await ClayDialogResult.ReturnAsync(JS, Navigation, Config, _card.КодКарточки, false);
+            else _error = "Версия не удалена: она отсутствует, принадлежит другому лицу или стала последней.";
+        }
+        catch (SqlException) { _error = "Не удалось удалить версию. Подробности ошибки приведены выше."; }
+        finally { _busy = false; }
+    }
+
+    private async Task CancelAsync()
+    {
+        if (Embedded) await OnCanceled.InvokeAsync();
+        else if (!await ClayDialogResult.ReturnAsync(JS, Navigation, Config, 0, false)) _error = "Не удалось закрыть диалог.";
+    }
+
+    private void ChangeForm(int? value)
+    {
+        if (_card is null) return;
+        var oldName = FormName(_card.КодОргПравФормы);
+        var newName = FormName(value);
+        _card.КраткоеНазваниеРус = JuridicalPersonRules.ChangeAutomaticPrefix(_card.КраткоеНазваниеРус, _shortPrefix, newName);
+        _card.ПолноеНазвание = JuridicalPersonRules.ChangeAutomaticPrefix(_card.ПолноеНазвание, _fullPrefix, newName);
+        _shortPrefix = _fullPrefix = newName;
+        _card.КодОргПравФормы = value;
+        if (oldName == newName) return;
+    }
+
+    private void ChangeShortRus(string? value)
+    {
+        if (_card is not null) _card.КраткоеНазваниеРус = value;
+        _shortPrefix = "";
+    }
+
+    private void ChangeFullName(string? value)
+    {
+        if (_card is not null) _card.ПолноеНазвание = value;
+        _fullPrefix = "";
+    }
+
+    private void InitializePrefixes()
+    {
+        if (_card is null) return;
+        var prefix = FormName(_card.КодОргПравФормы);
+        _shortPrefix = prefix.Length > 0 && _card.КраткоеНазваниеРус?.StartsWith(prefix, StringComparison.Ordinal) == true ? prefix : "";
+        _fullPrefix = prefix.Length > 0 && _card.ПолноеНазвание?.StartsWith(prefix, StringComparison.Ordinal) == true ? prefix : "";
+    }
+
+    private string FormName(int? id) => _forms.FirstOrDefault(item => item.Id == id)?.Name is { Length: > 0 } name ? name + " " : "";
+
+    private static JuridicalCardForSave Clone(JuridicalCardForSave card) => JuridicalPersonRules.Clone(card);
+
+    private static object LocalValue(JuridicalCardForSave card) => new
+    {
+        ID = card.КодКарточки, PersonID = card.КодЛица, TerritoryID = card.КодТерритории,
+        From = card.От, To = card.До, IncorporationFormID = card.КодОргПравФормы,
+        ShortNameRus = card.КраткоеНазваниеРус, ShortNameRusGenitive = card.КраткоеНазваниеРусРП,
+        ShortNameLat = card.КраткоеНазваниеЛат, FullName = card.ПолноеНазвание,
+        OKONH = card.ОКОНХ, OKVED = card.ОКВЭД, KPP = card.КПП, RwID = card.КодЖД,
+        AddressLegal = card.АдресЮридический, AddressLegalLat = card.АдресЮридическийЛат
+    };
+
+    /// <inheritdoc />
+    public void Dispose() { if (_disposed) return; _disposed = true; _lifetime.Cancel(); _lifetime.Dispose(); }
+}

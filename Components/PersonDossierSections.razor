@@ -23,6 +23,11 @@
             <MudMenuItem OnClick="SearchAsync">Поиск лица</MudMenuItem>
             <MudMenuItem OnClick="PrintAsync">Печать</MudMenuItem>
         </ClayMenu>
+        @if (_access is not null && PersonAccessPolicy.CanCheckPerson(_access.Level))
+        {
+            <ClayButton Icon="@Icons.Material.Filled.Verified" Text="@(_access.Verified ? "Снять проверку" : "Проверить лицо")"
+                        Disabled="_verificationPending" OnClick="ToggleVerificationAsync" />
+        }
         @if (_items.Count > 0)
         {
             <ClayMenu Icon="@Icons.Material.Filled.Add" ButtonOptions="AddMenuOptions">
@@ -418,6 +423,7 @@ else
     private long _editorOperationVersion;
     private NaturalOpen? _naturalOpen;
     private PersonAccessSnapshot? _access;
+    private bool _verificationPending;
     private bool _readSucceeded;
     private IReadOnlyList<PersonMenuItem> _items = [];
 
@@ -467,6 +473,7 @@ else
         _createdPersonId = null;
         _showReload = false;
         _access = null;
+        _verificationPending = false;
         _readSucceeded = false;
         _loading = true;
         _loadPending = true;
@@ -612,6 +619,38 @@ else
 
     /// <summary>Перезагружает секции после принятого внешнего изменения.</summary>
     public async Task ReloadAsync() => await ReloadCoreAsync();
+
+    private async Task ToggleVerificationAsync()
+    {
+        if (_verificationPending || _access is not { } access || !PersonAccessPolicy.CanCheckPerson(access.Level)) return;
+        _verificationPending = true;
+        try
+        {
+            var login = (await Auth.GetAuthenticationStateAsync()).User.Identity?.Name;
+            var result = await PersonVerificationData.SaveAsync(Persons, Users, login, PersonId, PersonType,
+                access.Verified, !access.Verified, _lifetime.Token);
+            if (result.Status == PersonSaveStatus.Saved)
+            {
+                await ReloadAsync();
+                return;
+            }
+            Snackbar.Add(result.Status switch
+            {
+                PersonSaveStatus.Conflict => "Состояние проверки уже изменилось. Обновите досье.",
+                PersonSaveStatus.Issues => "Найдены совпадения. Состояние проверки не изменено.",
+                _ => "Проверка лица недоступна или отклонена."
+            }, Severity.Warning);
+        }
+        catch (PersonSaveUnknownOutcomeException)
+        {
+            Snackbar.Add("Исход изменения проверки неизвестен. Не повторяйте команду до обновления досье.", Severity.Warning);
+        }
+        catch (SqlException)
+        {
+            Snackbar.Add("Не удалось изменить проверку лица. Подробности ошибки приведены выше.", Severity.Error);
+        }
+        finally { _verificationPending = false; }
+    }
 
     private async Task<bool> ReloadCoreAsync()
     {

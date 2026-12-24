@@ -1,0 +1,384 @@
+@page "/Juridical"
+@page "/Juridical.aspx"
+@page "/Juridical/Index"
+@using System.Text.Json
+@using Clayzor.Lib.DALC
+@using Clayzor.Lib.Entities.Inventory
+@using Clayzor.Lib.Entities.Persons
+@using Clayzor.Lib.Web.Controls.Components.Select
+@using Clayzor.Lib.Web.Controls.Services
+@using Clayzor.Lib.Web.DBSelect.Persons
+@using Kesco.App.Web.Persons.Services
+@using Microsoft.AspNetCore.WebUtilities
+@using Microsoft.Data.SqlClient
+@implements IDisposable
+@inject NavigationManager Navigation
+@inject AuthenticationStateProvider Auth
+@inject IJSRuntime JS
+@inject IConfiguration Config
+@inject IDialogService Dialogs
+@inject ClaySelectAdvancedSearchService AdvancedSearch
+@inject PersonTypeSelectionSession Types
+@inject PersonSaveOperationSession SaveSession
+
+<PageTitle>@Title</PageTitle>
+<ClayPageHeader Title="@Title" />
+<ClayEntityForm Loading="_busy" LoadingText="Загрузка юридического лица…">
+    <Toolbar>
+        <ClayToolbar>
+            <ClayToolbarButton Options="_accept" Disabled="_busy || !_ready || !CanWrite" OnClick="SaveAsync" />
+            <ClayToolbarButton Options="_cancel" Disabled="_busy" OnClick="CancelAsync" />
+        </ClayToolbar>
+    </Toolbar>
+    <ChildContent>
+        @if (_error is not null) { <ClayAlert Severity="Severity.Warning" Message="@_error" /> }
+        @if (_ready && _card is not null)
+        {
+            <ClayEditorFocusScope Label="Поля юридического лица" Ready="_ready" Inert="_busy || !CanWrite">
+                <ClayTextBox Value="_card.Кличка" ValueChanged="value => _card.Кличка = value" Options="_nickname" />
+                <ClaySelect TItem="PersonFilterLookup" TValue="int?" DataSource="CountryData"
+                    ValueSelector="@(item => (int?)item.Id)" TextSelector="@(item => item.Name)"
+                    Value="_card.КодТерритории" ValueChanged="ChangeCountry" Options="_country" />
+                @if (CanSelectProject)
+                {
+                    <ClaySelect TItem="PersonFilterLookup" TValue="int?" DataSource="ProjectData"
+                        ValueSelector="@(item => (int?)item.Id)" TextSelector="@(item => item.Name)"
+                        Value="_card.КодБизнесПроекта" ValueChanged="value => _card.КодБизнесПроекта = value" Options="_project" />
+                }
+                <ClayCheckbox State="_card.ГосОрганизация != 0" StateChanged="value => _card.ГосОрганизация = value == true ? 1 : 0" Label="Государственная организация" />
+                <ClayTextBox Value="_card.ИНН" ValueChanged="value => _card.ИНН = value" Options="_inn" />
+                <ClayTextBox Value="_card.ОГРН" ValueChanged="value => _card.ОГРН = value" Options="_ogrn" />
+                <ClayTextBox Value="_card.ОКПО" ValueChanged="value => _card.ОКПО = value" Options="_okpo" />
+                <ClayCheckbox State="_bankMode" StateChanged="@(value => ChangeBankMode(value == true))" Label="Банк" />
+                <div class="d-flex align-end gap-2">
+                    <ClayTextBox Value="_card.БИК" ValueChanged="value => _card.БИК = value" Options="_bik" />
+                    <ClayButton Icon="@Icons.Material.Filled.Search" Text="Выбрать банк" Disabled="_busy || !_bankMode" OnClick="OpenBankAsync" />
+                </div>
+                <ClayTextBox Value="_card.SWIFT" ValueChanged="value => _card.SWIFT = value" Options="_swift" />
+                <ClayTextBox Value="_card.КорСчет" ValueChanged="value => _card.КорСчет = value" Options="_account" />
+                <ClayTextBox Value="_card.БИКРКЦ" ValueChanged="value => _card.БИКРКЦ = value" Options="_rkc" />
+                <ClayTextArea Value="_card.Примечание" ValueChanged="value => _card.Примечание = value" Options="_comment" />
+                <ClayCheckbox State="_card.Проверено" ReadOnly="true" Label="Проверено" />
+                @if (Creating)
+                {
+                    <Requisites Embedded="true" InitialCard="_card" OnAccepted="ApplyRequisites" />
+                    <ClayField Options="_typesField">
+                        <div>
+                            <ClayButton Icon="@Icons.Material.Filled.Add" Text="Добавить типы лиц" OnClick="OpenTypesAsync" />
+                            @foreach (var item in Types.Current)
+                            {
+                                <div><ClayButton Icon="@Icons.Material.Filled.Remove" Text="Удалить тип" OnClick="@(() => Types.Remove(item.Id))" /><span>@item.CatalogName / @item.ThemeName</span></div>
+                            }
+                        </div>
+                    </ClayField>
+                    <ClayField Options="_responsibleField">
+                        <div>
+                            <ClayButton Icon="@Icons.Material.Filled.Edit" Text="Выбрать ответственных" OnClick="OpenResponsibleAsync" />
+                            @foreach (var id in _responsibleIds)
+                            {
+                                <div><ClayButton Icon="@Icons.Material.Filled.Remove" Text="Удалить ответственного" OnClick="@(() => RemoveResponsible(id))" /><span>@ResponsibleName(id)</span></div>
+                            }
+                        </div>
+                    </ClayField>
+                }
+            </ClayEditorFocusScope>
+        }
+    </ChildContent>
+</ClayEntityForm>
+
+@code {
+    private readonly CancellationTokenSource _lifetime = new();
+    private readonly ClayToolbarButtonOptions _accept = new() { Text = "ОК", Icon = Icons.Material.Filled.Check, Color = Color.Primary, Variant = Variant.Filled };
+    private readonly ClayToolbarButtonOptions _cancel = new() { Text = "Отмена", Icon = Icons.Material.Filled.Cancel };
+    private readonly ClayTextBoxOptions _nickname = new() { Label = "Псевдоним", Required = true, MaxLength = 50, Immediate = true };
+    private readonly ClaySelectOptions _country = new() { Label = "Страна регистрации" };
+    private readonly ClaySelectOptions _project = new() { Label = "Бизнес-проект" };
+    private readonly ClayTextBoxOptions _inn = new() { Label = "ИНН", MaxLength = 20, Immediate = true };
+    private readonly ClayTextBoxOptions _ogrn = new() { Label = "ОГРН", MaxLength = 20, Immediate = true };
+    private readonly ClayTextBoxOptions _okpo = new() { Label = "ОКПО", MaxLength = 20, Immediate = true };
+    private readonly ClayTextBoxOptions _bik = new() { Label = "БИК", MaxLength = 15, Immediate = true };
+    private readonly ClayTextBoxOptions _swift = new() { Label = "SWIFT", MaxLength = 15, Immediate = true };
+    private readonly ClayTextBoxOptions _account = new() { Label = "Корреспондентский счёт", MaxLength = 20, Immediate = true };
+    private readonly ClayTextBoxOptions _rkc = new() { Label = "БИК РКЦ", MaxLength = 9, Immediate = true };
+    private readonly ClayTextAreaOptions _comment = new() { Label = "Примечание", MaxLength = 300, Lines = 2, Immediate = true };
+    private readonly ClayFieldOptions _typesField = new() { Label = "Типы лиц" };
+    private readonly ClayFieldOptions _responsibleField = new() { Label = "Ответственные сотрудники" };
+    private readonly JuridicalBankSession _bank = new();
+    private JuridicalCardForSave? _card;
+    private JuridicalPersonRequest? _request;
+    private JuridicalPersonReadResult? _loaded;
+    private PersonDialogEntry? _dialog;
+    private Employee? CurrentUser { get; set; }
+    private int[] _responsibleIds = [];
+    private Dictionary<int, string> _responsibleNames = [];
+    private string? _requestId;
+    private string? _error;
+    private string? _sourceAddress;
+    private string _submissionLabel = "";
+    private bool _bankMode;
+    private bool _ready;
+    private bool _busy = true;
+    private bool _loadPending;
+    private bool _disposed;
+    private bool _saveUncertain;
+    private bool _deliveryPending;
+    private JuridicalSavedResult? _savedResult;
+
+    [Inject(Key = "DS_person")] private DbManager Persons { get; set; } = null!;
+    [Inject(Key = "DS_user")] private DbManager Users { get; set; } = null!;
+    [Inject(Key = "project")] private PersonFilterLookupDataSource ProjectData { get; set; } = null!;
+    [Inject(Key = "country")] private PersonFilterLookupDataSource CountryData { get; set; } = null!;
+    private sealed record JuridicalSavedResult(int Id, string Label, int? SectionId);
+    private bool Creating => _card?.КодЛица == 0;
+    private bool CanWrite => Creating || _loaded?.AccessLevel >= (int)PersonAccessLevel.ResponsibleForPerson;
+    private bool CanSelectProject => CurrentUser is not null && PersonAccessPolicy.CanSelectBusinessProject(CurrentUser);
+    private string Title => Creating ? "Создание юридического лица" : "Данные юридического лица";
+
+    /// <inheritdoc />
+    protected override void OnParametersSet()
+    {
+        if (_sourceAddress == Navigation.Uri) return;
+        _sourceAddress = Navigation.Uri;
+        _ready = false;
+        _busy = true;
+        try
+        {
+            var address = new Uri(Navigation.Uri);
+            _request = JuridicalPersonRequest.Parse(address);
+            _dialog = PersonDialogEntry.Parse(address, Config);
+            _requestId = QueryHelpers.ParseQuery(address.Query).GetValueOrDefault("requestId").ToString();
+            _loadPending = true;
+        }
+        catch (FormatException error) { _error = error.Message; _busy = false; }
+    }
+
+    /// <inheritdoc />
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!_loadPending) return;
+        _loadPending = false;
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        if (_request is null) return;
+        _error = null;
+        try
+        {
+            var login = (await Auth.GetAuthenticationStateAsync()).User.Identity?.Name;
+            CurrentUser = await Employee.GetCurrentWithRolesAsync(Users, login, _lifetime.Token);
+            if (CurrentUser is not { Id: > 0 }) { _error = "Не удалось подтвердить текущего сотрудника."; return; }
+            _loaded = await JuridicalPersonData.ReadAsync(Persons, 0, _request.PersonId, false,
+                cancellationToken: _lifetime.Token);
+            if (_loaded is null) { _error = "Юридическое лицо не найдено или недоступно."; return; }
+            _card = _loaded.Card;
+            if (Creating && !string.IsNullOrWhiteSpace(_request.Text)) _card.Кличка = _request.Text;
+            _bankMode = JuridicalBankSession.IsBank(_card);
+            _responsibleIds = Creating ? [CurrentUser.Id] : _loaded.ResponsibleIds.ToArray();
+            _responsibleNames = Creating ? new() { [CurrentUser.Id] = CurrentUser.Name } : [];
+            Types.Initialize(Creating ? [] : _loaded.TypeIds);
+            _ready = true;
+        }
+        catch (SqlException) { _error = "Не удалось загрузить юридическое лицо. Подробности ошибки приведены выше."; }
+        finally { _busy = false; }
+    }
+
+    private async Task SaveAsync()
+    {
+        if (_savedResult is { } saved) { await ReturnSavedAsync(saved); return; }
+        if (_busy || !_ready || _card is null || !CanWrite || _saveUncertain) return;
+        _busy = true;
+        _error = null;
+        try
+        {
+            var result = await SaveSession.RunAsync(SaveCoreAsync, _lifetime.Token);
+            if (result is not null) await HandleResultAsync(result);
+        }
+        catch (PersonSaveUnknownOutcomeException) { _saveUncertain = true; _error = "Исход записи неизвестен. Не повторяйте сохранение."; }
+        catch (SqlException) { _error = "Не удалось сохранить юридическое лицо. Введённые данные сохранены."; }
+        finally { _busy = false; }
+    }
+
+    private async Task<PersonSaveOperationResult> SaveCoreAsync(CancellationToken token)
+    {
+        if (_card is null || _dialog is null) return new(PersonSaveStatus.Denied, 0, [], "Validation");
+        if (_dialog.Return != PersonReturnMode.Browse && !_dialog.CanDeliver)
+        { _error = _dialog.DeliveryError; return new(PersonSaveStatus.Denied, 0, [], "DeliveryError"); }
+        var card = JuridicalPersonRules.Clone(_card);
+        var creating = Creating;
+        var errors = JuridicalBankSession.Validate(card, creating, Types.SelectedIds.Count, _responsibleIds.Length);
+        if (errors.Count > 0) { _error = string.Join(" ", errors); return new(PersonSaveStatus.Denied, 0, [], "Validation"); }
+        _submissionLabel = card.Кличка ?? "";
+        var result = await PersonCompositeSaveData.SaveAsync(Persons, Users, await PrincipalAsync(),
+            CompositeRequest(null, card), token);
+        if (result.Status != PersonSaveStatus.Issues) return result;
+        return await ConfirmIssuesAsync(result.Issues, card, token);
+    }
+
+    private PersonCompositeSaveRequest CompositeRequest(PersonSaveConfirmation? confirmation, JuridicalCardForSave card) =>
+        new(JuridicalPersonRules.ForSave(card, false))
+        {
+            Confirmation = confirmation,
+            Types = Creating ? new PersonTypeWriteRequest(0, 1, 0, [], Types.SelectedIds.ToArray()) : null,
+            ResponsibleEmployees = Creating ? new ResponsibleMergeRequest(0, 0, [], _responsibleIds.ToArray()) : null
+        };
+
+    private async Task<PersonSaveOperationResult> ConfirmIssuesAsync(IReadOnlyList<PersonSaveIssue> issues,
+        JuridicalCardForSave card, CancellationToken token)
+    {
+        if (CurrentUser is null) return new(PersonSaveStatus.Denied, 0, [], "Card");
+        var fields = EditorFields(card);
+        var snapshot = PersonDuplicatePolicy.Snapshot(fields);
+        var parameters = new DialogParameters<PersonDuplicatesDialog>
+        {
+            { item => item.Issues, issues }, { item => item.CurrentUser, CurrentUser },
+            { item => item.TargetPersonId, card.КодЛица }, { item => item.WriteGranted, CanWrite },
+            { item => item.EditorFields, fields }, { item => item.DataSnapshot, snapshot }
+        };
+        var dialog = await Dialogs.ShowExAsync<PersonDuplicatesDialog>("Найдены совпадения лиц", parameters,
+            new DialogOptionsEx { DragMode = MudDialogDragMode.Simple, BackdropClick = false });
+        if (await dialog.Result is not { Canceled: false, Data: PersonDuplicateDecision decision })
+            return new(PersonSaveStatus.Denied, 0, [], "DuplicateCanceled");
+        if (decision.Outcome == PersonDuplicateOutcome.Existing)
+            return new(PersonSaveStatus.Saved, decision.PersonId, [], "Existing");
+        var confirmation = new PersonSaveConfirmation(card.КодЛица, snapshot,
+            PersonDuplicatePolicy.Snapshot(EditorFields(_card!)), issues);
+        return await PersonCompositeSaveData.SaveAsync(Persons, Users, await PrincipalAsync(),
+            CompositeRequest(confirmation, card), token);
+    }
+
+    private async Task HandleResultAsync(PersonSaveOperationResult result)
+    {
+        if (result.Status == PersonSaveStatus.Saved)
+        {
+            _savedResult = new(result.NewId, _submissionLabel, _dialog?.SectionId);
+            await ReturnSavedAsync(_savedResult);
+        }
+        else if (result.Stage is not ("Validation" or "DeliveryError" or "DuplicateCanceled"))
+            _error = result.Status == PersonSaveStatus.Conflict ? "Данные изменились другим окном." : "Юридическое лицо не сохранено.";
+    }
+
+    private async Task ReturnSavedAsync(JuridicalSavedResult saved)
+    {
+        if (_deliveryPending || _dialog is null) return;
+        _deliveryPending = true;
+        try
+        {
+            if (_dialog.Return == PersonReturnMode.Browse)
+            { Navigation.NavigateTo(QueryHelpers.AddQueryString(Navigation.ToAbsoluteUri("Dossier.aspx").AbsoluteUri, "id", saved.Id.ToString())); return; }
+            var sent = _dialog.ReturnFormat == "items"
+                ? await JS.InvokeAsync<bool>("claySelectAdvancedSearch.returnValue", _lifetime.Token, _requestId,
+                    new[] { new { value = saved.Id, label = saved.Label, sectionId = saved.SectionId } })
+                : await ClayDialogResult.ReturnAsync(JS, Navigation, Config,
+                    PersonDialogResult.LegacyText(new PersonChoice(saved.Id, saved.Label)), false);
+            if (!sent) _error = "Лицо сохранено, но результат не передан. Повторная запись не будет выполнена.";
+        }
+        finally { _deliveryPending = false; }
+    }
+
+    private async Task ChangeBankMode(bool value)
+    {
+        if (_card is null || value == _bankMode) return;
+        if (!value && HasBankFields())
+        {
+            var parameters = new DialogParameters<ConfirmDialog>
+            {
+                { item => item.Title, "Отключение банковского режима" },
+                { item => item.Message, "Очистить БИК, SWIFT, корреспондентский счёт и БИК РКЦ?" },
+                { item => item.ConfirmText, "Очистить" }, { item => item.CancelText, "Сохранить поля" }
+            };
+            var dialog = await Dialogs.ShowExAsync<ConfirmDialog>("Отключение банковского режима", parameters,
+                new DialogOptionsEx { DragMode = MudDialogDragMode.Simple, BackdropClick = false });
+            var confirmed = await dialog.Result is { Canceled: false };
+            _bank.SetMode(_card, false, confirmed);
+        }
+        else _bank.SetMode(_card, value, false);
+        _bankMode = value;
+    }
+
+    private bool HasBankFields() => _card is not null && new[] { _card.БИК, _card.SWIFT, _card.КорСчет, _card.БИКРКЦ }
+        .Any(value => !string.IsNullOrWhiteSpace(value));
+
+    private void ChangeCountry(int? value)
+    {
+        if (_card is null) return;
+        _card.КодТерритории = value;
+        _bank.ChangeTerritory();
+    }
+
+    private void ApplyRequisites(JuridicalCardForSave value)
+    {
+        if (_card is null) return;
+        _card.От = value.От; _card.До = value.До; _card.КодОргПравФормы = value.КодОргПравФормы;
+        _card.КраткоеНазваниеРус = value.КраткоеНазваниеРус; _card.КраткоеНазваниеРусРП = value.КраткоеНазваниеРусРП;
+        _card.КраткоеНазваниеЛат = value.КраткоеНазваниеЛат; _card.ПолноеНазвание = value.ПолноеНазвание;
+        _card.ОКОНХ = value.ОКОНХ; _card.ОКВЭД = value.ОКВЭД; _card.КПП = value.КПП; _card.КодЖД = value.КодЖД;
+        _card.АдресЮридический = value.АдресЮридический; _card.АдресЮридическийЛат = value.АдресЮридическийЛат;
+    }
+
+    private async Task OpenBankAsync()
+    {
+        if (_card is null || !_bankMode) return;
+        var address = Config["URI_bank_search"];
+        if (string.IsNullOrWhiteSpace(address)) { _error = "Не настроен адрес поиска банка."; return; }
+        var request = _bank.Begin(true, _card.КодТерритории);
+        await AdvancedSearch.OpenRecoverableAsync(QueryHelpers.AddQueryString(address, "returnFormat", "items"), true,
+            Guid.NewGuid().ToString("N"), token => Task.FromResult(!_disposed), (_, _) => Task.CompletedTask,
+            (value, token) =>
+            {
+                if (value.ValueKind != JsonValueKind.Array || value.GetArrayLength() == 0 || _card is null)
+                    return Task.FromResult(ClaySelectReturnDecision.Rejected);
+                var item = value[0];
+                string? Text(string name) => item.TryGetProperty(name, out var field) && field.ValueKind == JsonValueKind.String
+                    ? field.GetString() : null;
+                var selection = new JuridicalBankSelection(Text("bik"), Text("korschet"), Text("swift"),
+                    item.TryGetProperty("swift", out _));
+                return Task.FromResult(_bank.Apply(_card, request, _bankMode, _card.КодТерритории, selection)
+                    ? ClaySelectReturnDecision.Accepted : ClaySelectReturnDecision.Stale);
+            }, _lifetime.Token);
+    }
+
+    private async Task OpenTypesAsync()
+    {
+        var address = Config["URI_theme_search"];
+        if (string.IsNullOrWhiteSpace(address)) { _error = "Не настроен адрес поиска типов лиц."; return; }
+        await AdvancedSearch.OpenRecoverableAsync(QueryHelpers.AddQueryString(address, "returnFormat", "items"), true,
+            Guid.NewGuid().ToString("N"), token => Task.FromResult(!_disposed), (_, _) => Task.CompletedTask,
+            async (value, token) => value.ValueKind == JsonValueKind.Array &&
+                await Types.ReplaceFromExtendedAsync(PersonDialogResult.ParseSelection(value.GetRawText()).Select(choice => choice.Id), token)
+                ? ClaySelectReturnDecision.Accepted : ClaySelectReturnDecision.Rejected, _lifetime.Token);
+    }
+
+    private async Task OpenResponsibleAsync()
+    {
+        var address = Config["URI_user_search"];
+        if (string.IsNullOrWhiteSpace(address)) { _error = "Не настроен адрес поиска сотрудников."; return; }
+        await AdvancedSearch.OpenRecoverableAsync(QueryHelpers.AddQueryString(address, "returnFormat", "items"), true,
+            Guid.NewGuid().ToString("N"), token => Task.FromResult(!_disposed), (_, _) => Task.CompletedTask,
+            (value, token) =>
+            {
+                if (value.ValueKind != JsonValueKind.Array) return Task.FromResult(ClaySelectReturnDecision.Rejected);
+                var choices = PersonDialogResult.ParseSelection(value.GetRawText());
+                foreach (var choice in choices) _responsibleNames[choice.Id] = choice.Label;
+                _responsibleIds = choices.Select(choice => choice.Id).ToArray();
+                return Task.FromResult(ClaySelectReturnDecision.Accepted);
+            }, _lifetime.Token);
+    }
+
+    private void RemoveResponsible(int id) => _responsibleIds = _responsibleIds.Where(item => item != id).ToArray();
+    private string ResponsibleName(int id) => _responsibleNames.GetValueOrDefault(id) ?? $"#{id}";
+    private async Task<string?> PrincipalAsync() => (await Auth.GetAuthenticationStateAsync()).User.Identity?.Name;
+    private static IReadOnlyList<string?> EditorFields(JuridicalCardForSave card) =>
+    [card.КодЛица.ToString(), card.Кличка, card.КодТерритории?.ToString(), card.ИНН, card.ОГРН, card.ОКПО,
+        card.БИК, card.SWIFT, card.КорСчет, card.БИКРКЦ, card.КраткоеНазваниеРус, card.КраткоеНазваниеЛат];
+
+    private async Task CancelAsync()
+    {
+        if (_dialog?.Return == PersonReturnMode.Clay) await JS.InvokeVoidAsync("claySelectAdvancedSearch.close", _lifetime.Token);
+        else if (!await ClayDialogResult.ReturnAsync(JS, Navigation, Config, 0, false)) _error = "Не удалось закрыть форму.";
+    }
+
+    /// <inheritdoc />
+    public void Dispose() { if (_disposed) return; _disposed = true; Types.CancelChoice(); _lifetime.Cancel(); _lifetime.Dispose(); }
+}

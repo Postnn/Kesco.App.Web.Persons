@@ -1,0 +1,264 @@
+@page "/Contact"
+@page "/Contact.aspx"
+@page "/Contact/Index"
+@using Clayzor.Lib.DALC
+@using Clayzor.Lib.Entities.Persons
+@using Clayzor.Lib.Web.Controls.Components.Select
+@using Clayzor.Lib.Web.Controls.Services
+@using Clayzor.Lib.Web.DBSelect.Persons
+@using Kesco.App.Web.Persons.Services
+@using Microsoft.Data.SqlClient
+@implements IDisposable
+@inject NavigationManager Navigation
+@inject AuthenticationStateProvider Auth
+@inject IJSRuntime JS
+@inject IConfiguration Config
+@inject IDialogService Dialogs
+@inject PersonSaveOperationSession SaveSession
+
+<PageTitle>Контакт лица</PageTitle>
+<ClayPageHeader Title="Контакт лица" />
+<ClayEntityForm Loading="_busy" LoadingText="Загрузка контакта…">
+    <Toolbar><ClayToolbar>
+        <ClayToolbarButton Options="_accept" Disabled="_busy || !_ready || !CanWrite" OnClick="SaveAsync" />
+        @if (_model?.Id > 0) { <ClayToolbarButton Options="_delete" Disabled="_busy || !CanWrite" OnClick="DeleteAsync" /> }
+        <ClayToolbarButton Options="_cancel" Disabled="_busy" OnClick="CancelAsync" />
+    </ClayToolbar></Toolbar>
+    <ChildContent>
+        @if (_error is not null) { <ClayAlert Severity="Severity.Warning" Message="@_error" /> }
+        @if (_ready && _model is not null)
+        {
+            <ClayEditorFocusScope Label="Поля контакта" Ready="_ready" Inert="_busy || !CanWrite">
+                <ClayDropDownList TItem="PersonContactType" TValue="int" Items="_types" ValueSelector="@(item => item.Id)"
+                    TextSelector="@(item => item.Name)" Value="_model.ContactTypeId" ValueChanged="ChangeType" Options="_typeOptions" />
+                <ClaySelect TItem="PersonLinkLookup" TValue="int?" DataSource="_linkSource"
+                    ValueSelector="@(item => (int?)item.Id)" TextSelector="@(item => item.Name)"
+                    Value="_model.PersonLinkId" ValueChanged="ChangeLink" Options="_linkOptions" />
+                @if (_model.ContactTypeId < 20)
+                {
+                    <ClaySelect TItem="PersonFilterLookup" TValue="int?" DataSource="CountryData"
+                        ValueSelector="@(item => (int?)item.Id)" TextSelector="@(item => item.Name)"
+                        Value="_model.CountryId" ValueChanged="value => _model.CountryId = value" Options="_countryOptions" />
+                    <ClayTextBox Value="_model.Zip" ValueChanged="value => _model.Zip = value" Options="_zip" />
+                    <ClayTextBox Value="_model.Region" ValueChanged="value => _model.Region = value" Options="_region" />
+                    <ClayTextBox Value="_model.CityName" ValueChanged="value => _model.CityName = value" Options="_city" />
+                    <ClayTextBox Value="_model.CityNameRus" ValueChanged="value => _model.CityNameRus = value" Options="_cityRus" />
+                    <ClayTextBox Value="_model.Address" ValueChanged="value => _model.Address = value" Options="_address" />
+                }
+                else if (_model.ContactTypeId < 40)
+                {
+                    <ClayTextBox Value="_model.CountryPhoneCode" ValueChanged="value => _model.CountryPhoneCode = value" Options="_countryPhone" />
+                    <ClayTextBox Value="_model.CityPhoneCode" ValueChanged="value => _model.CityPhoneCode = value" Options="_cityPhone" />
+                    <ClayTextBox Value="_model.PhoneNumber" ValueChanged="value => _model.PhoneNumber = value" Options="_phone" />
+                    <ClayTextBox Value="_model.PhoneNumberAdd" ValueChanged="value => _model.PhoneNumberAdd = value" Options="_extension" />
+                    <ClayTextBox Value="_model.PhoneNumberCorporative" ValueChanged="value => _model.PhoneNumberCorporative = value" Options="_corporative" />
+                }
+                else if (_model.ContactTypeId < 54)
+                {
+                    <ClayTextBox Value="_model.ContactText" ValueChanged="value => _model.ContactText = value" Options="_contactText" />
+                }
+                else
+                {
+                    <ClayTextBox Value="_model.OtherContact" ValueChanged="value => _model.OtherContact = value" Options="_other" />
+                }
+                <ClayTextArea Value="_model.Comment" ValueChanged="value => _model.Comment = value" Options="_comment" />
+                <ClayButton Icon="@Icons.Material.Filled.Refresh" Text="Обновить текст контакта" OnClick="PreviewAsync" />
+                <MudText Typo="Typo.body1" title="@_model.ContactText">@_model.ContactText</MudText>
+            </ClayEditorFocusScope>
+        }
+    </ChildContent>
+</ClayEntityForm>
+
+@code {
+    private readonly CancellationTokenSource _lifetime = new();
+    private readonly ClayToolbarButtonOptions _accept = new() { Text = "ОК", Icon = Icons.Material.Filled.Check, Color = Color.Primary, Variant = Variant.Filled };
+    private readonly ClayToolbarButtonOptions _delete = new() { Text = "Удалить", Icon = Icons.Material.Filled.Delete, Color = Color.Error };
+    private readonly ClayToolbarButtonOptions _cancel = new() { Text = "Отмена", Icon = Icons.Material.Filled.Cancel };
+    private readonly ClayDropDownListOptions _typeOptions = new() { Label = "Тип контакта", Required = true };
+    private readonly ClaySelectOptions _linkOptions = new() { Label = "Связь (пусто — прямой контакт)" };
+    private readonly ClaySelectOptions _countryOptions = new() { Label = "Страна" };
+    private readonly ClayTextBoxOptions _zip = new() { Label = "Индекс", MaxLength = 6, Immediate = true };
+    private readonly ClayTextBoxOptions _region = new() { Label = "Регион", MaxLength = 50, Immediate = true };
+    private readonly ClayTextBoxOptions _city = new() { Label = "Город", MaxLength = 50, Immediate = true };
+    private readonly ClayTextBoxOptions _cityRus = new() { Label = "Город на русском", MaxLength = 50, Immediate = true };
+    private readonly ClayTextBoxOptions _address = new() { Label = "Адрес", MaxLength = 300, Immediate = true };
+    private readonly ClayTextBoxOptions _countryPhone = new() { Label = "Код страны", MaxLength = 6, Immediate = true };
+    private readonly ClayTextBoxOptions _cityPhone = new() { Label = "Код города", MaxLength = 6, Immediate = true };
+    private readonly ClayTextBoxOptions _phone = new() { Label = "Номер", MaxLength = 40, Immediate = true };
+    private readonly ClayTextBoxOptions _extension = new() { Label = "Добавочный", MaxLength = 10, Immediate = true };
+    private readonly ClayTextBoxOptions _corporative = new() { Label = "Корпоративный номер", MaxLength = 6, Immediate = true };
+    private readonly ClayTextBoxOptions _contactText = new() { Label = "Текст контакта", MaxLength = 300, Immediate = true };
+    private readonly ClayTextBoxOptions _other = new() { Label = "Другой контакт", MaxLength = 120, Immediate = true };
+    private readonly ClayTextAreaOptions _comment = new() { Label = "Примечание", MaxLength = 300, Lines = 2, Immediate = true };
+    private PersonContactRequest? _request;
+    private PersonContact? _model;
+    private IReadOnlyList<PersonContactType> _types = [];
+    private PersonLinkSelectDataSource? _linkSource;
+    private string? _error;
+    private string? _sourceAddress;
+    private bool _busy = true;
+    private bool _ready;
+    private bool _loadPending;
+    private bool _disposed;
+    private bool _saveUncertain;
+    private int _previewVersion;
+    private object? _savedValue;
+
+    [Inject(Key = "DS_person")] private DbManager Persons { get; set; } = null!;
+    [Inject(Key = "DS_user")] private DbManager Users { get; set; } = null!;
+    [Inject(Key = "country")] private PersonFilterLookupDataSource CountryData { get; set; } = null!;
+    private bool CanWrite => _model?.AccessLevel >= 2;
+
+    /// <inheritdoc />
+    protected override void OnParametersSet()
+    {
+        if (_sourceAddress == Navigation.Uri) return;
+        _sourceAddress = Navigation.Uri;
+        try { _request = PersonContactRequest.Parse(new Uri(Navigation.Uri)); _loadPending = true; }
+        catch (FormatException error) { _error = error.Message; _busy = false; }
+    }
+
+    /// <inheritdoc />
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!_loadPending) return;
+        _loadPending = false;
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        if (_request is null) return;
+        _busy = true;
+        try
+        {
+            _types = await PersonContactData.ReadTypesAsync(Persons, _request.TypeIds, _request.CategoryIds, _lifetime.Token);
+            _model = await PersonContactData.ReadAsync(Persons, _request.ContactId, _request.PersonId, _lifetime.Token);
+            if (_model is null) { _error = "Контакт или владелец не найден либо недоступен."; return; }
+            if (_model.Id == 0)
+            {
+                if (_request.PersonId <= 0) { _error = "Не указан владелец нового контакта."; return; }
+                _model.AccessLevel = (int)(await PersonAccessData.GetAccessLevelAsync(Persons, _request.PersonId, _lifetime.Token));
+                if (_types.Count == 1) _model.ContactTypeId = _types[0].Id;
+                if (!string.IsNullOrWhiteSpace(_request.InitialText))
+                {
+                    _model.ContactText = _model.OtherContact = _model.PhoneNumber = _request.InitialText;
+                    if (_model.ContactTypeId is >= 20 and < 40)
+                    {
+                        var normalized = await PersonPhoneData.NormalizeAsync(Users, new("", "", _request.InitialText), _lifetime.Token);
+                        _model.CountryPhoneCode = normalized.CountryCode; _model.CityPhoneCode = normalized.CityCode;
+                        _model.PhoneNumber = normalized.Number;
+                    }
+                }
+            }
+            _linkSource = new(Persons.CreateIndependent(), new() { ParentId = _model.OwnerPersonId });
+            _ready = true;
+            await PreviewAsync();
+        }
+        catch (SqlException) { _error = "Не удалось загрузить контакт. Подробности ошибки приведены выше."; }
+        finally { _busy = false; }
+    }
+
+    private async Task ChangeType(int value)
+    {
+        if (_model is null) return;
+        _model.ContactTypeId = value;
+        _previewVersion++;
+        await PreviewAsync();
+    }
+
+    private void ChangeLink(int? value)
+    {
+        if (_model is null) return;
+        _previewVersion++;
+        _model.PersonLinkId = value;
+        _model.PersonId = value.HasValue ? null : _model.OwnerPersonId;
+    }
+
+    private async Task PreviewAsync()
+    {
+        if (_model is null) return;
+        var version = ++_previewVersion;
+        var snapshot = _model with { };
+        try
+        {
+            var text = await PersonContactData.ComputeTextAsync(Persons, PersonContactRules.ForSave(snapshot), 0, _lifetime.Token);
+            if (_model is null || version != _previewVersion || snapshot.ContactTypeId != _model.ContactTypeId ||
+                snapshot.OwnerPersonId != _model.OwnerPersonId) return;
+            if (_model.ContactTypeId < 40 || _model.ContactTypeId == 54) _model.ContactText = text;
+        }
+        catch (SqlException) { if (version == _previewVersion) _error = "Не удалось вычислить текст контакта."; }
+    }
+
+    private async Task SaveAsync()
+    {
+        if (_savedValue is not null) { await ReturnAsync(_savedValue); return; }
+        if (_busy || !_ready || _model is null || !CanWrite || _saveUncertain) return;
+        _busy = true;
+        _error = null;
+        try
+        {
+            var result = await SaveSession.RunAsync(async token =>
+            {
+                await PreviewAsync();
+                var errors = PersonContactRules.Validate(_model);
+                if (errors.Count > 0) { _error = string.Join(" ", errors); return new PersonSaveOperationResult(PersonSaveStatus.Denied, 0, [], "Validation"); }
+                var login = (await Auth.GetAuthenticationStateAsync()).User.Identity?.Name;
+                return await PersonContactData.SaveAsync(Persons, Users, login, _model.OwnerPersonId, _model, token);
+            }, _lifetime.Token);
+            if (result is null || result.Stage == "Validation") return;
+            if (result.Status != PersonSaveStatus.Saved) { _error = "Контакт не сохранён: владелец или строка изменились либо недостаточно прав."; return; }
+            _model.Id = result.NewId;
+            var command = PersonContactRules.ForSave(_model);
+            _savedValue = _request!.DocView ? PersonContactRules.DocViewValue(command) : command;
+            await ReturnAsync(_savedValue);
+        }
+        catch (SqlException) { _saveUncertain = true; _error = "Исход записи неизвестен. Не повторяйте сохранение до проверки результата."; }
+        finally { _busy = false; }
+    }
+
+    private async Task DeleteAsync()
+    {
+        if (_model is null || _model.Id <= 0 || _busy || !CanWrite) return;
+        _busy = true;
+        try
+        {
+            var parameters = new DialogParameters<ConfirmDialog>
+            {
+                { item => item.Title, "Удаление контакта" }, { item => item.Message, "Удалить этот контакт?" },
+                { item => item.ConfirmText, "Удалить" }, { item => item.CancelText, "Отмена" }
+            };
+            var dialog = await Dialogs.ShowExAsync<ConfirmDialog>("Удаление контакта", parameters,
+                new DialogOptionsEx { DragMode = MudDialogDragMode.Simple, BackdropClick = false });
+            if ((await dialog.Result).Canceled) return;
+            var login = (await Auth.GetAuthenticationStateAsync()).User.Identity?.Name;
+            var result = await PersonContactData.DeleteAsync(Persons, Users, login, _model.OwnerPersonId, _model, _lifetime.Token);
+            if (result.Status == PersonSaveStatus.Saved) await ClayDialogResult.ReturnAsync(JS, Navigation, Config, _model.Id, false);
+            else _error = "Контакт не удалён: владелец или строка изменились.";
+        }
+        catch (SqlException) { _error = "Не удалось удалить контакт. Подробности ошибки приведены выше."; }
+        finally { _busy = false; }
+    }
+
+    private async Task ReturnAsync(object value)
+    {
+        if (!await ClayDialogResult.ReturnAsync(JS, Navigation, Config, value, false))
+            _error = "Результат сохранён, но не передан. Повторная запись не будет выполнена.";
+    }
+
+    private async Task CancelAsync()
+    {
+        if (!await ClayDialogResult.ReturnAsync(JS, Navigation, Config, 0, false)) _error = "Не удалось закрыть диалог.";
+    }
+
+    /// <inheritdoc />
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        _previewVersion++;
+        _linkSource?.Dispose();
+        _lifetime.Cancel();
+        _lifetime.Dispose();
+    }
+}

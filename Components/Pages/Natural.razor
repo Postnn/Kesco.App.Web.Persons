@@ -31,6 +31,10 @@
         <Toolbar>
             <ClayToolbar>
                 <ClayToolbarButton Options="_accept" Disabled="_busy || !_ready || _saveUncertain || !SupportsWrite" OnClick="SaveAsync" />
+                @if (CanDeleteVersion)
+                {
+                    <ClayToolbarButton Options="_delete" Disabled="_busy || _saveUncertain" OnClick="DeleteAsync" />
+                }
                 <ClayToolbarButton Options="_cancel" Disabled="_busy" OnClick="CancelAsync" />
             </ClayToolbar>
         </Toolbar>
@@ -167,6 +171,7 @@
     private readonly Dictionary<string, ClayFieldOptions> _fieldOptions = [];
     private readonly ClayToolbarButtonOptions _accept = new() { Text = "ОК", Icon = Icons.Material.Filled.Check, Color = Color.Primary, Variant = Variant.Filled };
     private readonly ClayToolbarButtonOptions _cancel = new() { Text = "Отмена", Icon = Icons.Material.Filled.Cancel };
+    private readonly ClayToolbarButtonOptions _delete = new() { Text = "Удалить", Icon = Icons.Material.Filled.Delete, Color = Color.Error };
     private readonly ClayDropDownListOptions _formOptions = new() { Label = "Организационно-правовая форма" };
     private readonly ClayDropDownListOptions _nicknameOptions = new() { Label = "Псевдоним", Required = true };
     private readonly ClayTextAreaOptions _commentOptions = new() { Label = "Примечание", Lines = 2, MaxLength = 300, Immediate = true };
@@ -216,10 +221,13 @@
     private Employee? CurrentUser { get; set; }
     private sealed record NaturalSavedResult(int Id, string Label, int? SectionId);
     private bool Creating => _card?.КодЛица == 0;
-    private bool SupportsWrite => _card?.WhatDo is SaveAction.СоздатьЛицо or SaveAction.РедактироватьЛицо &&
+    private bool SupportsWrite => _card?.WhatDo is SaveAction.СоздатьЛицо or SaveAction.РедактироватьЛицо
+        or SaveAction.СоздатьКарточку or SaveAction.РедактироватьКарточку &&
         (Creating || _loadedData?.AccessLevel >= (int)PersonAccessLevel.ResponsibleForPerson);
     private bool ShowRequisites => Creating || _request?.EditCard == true;
     private bool ShowPersonData => !_request?.EditCard == true;
+    private bool CanDeleteVersion => SupportsWrite && _loadedData?.CardCount > 1 &&
+        _card?.WhatDo == SaveAction.РедактироватьКарточку;
     private bool CanSelectProject => CurrentUser is not null && PersonAccessPolicy.CanSelectBusinessProject(CurrentUser);
     private string Title => !string.IsNullOrWhiteSpace(_dialog?.Title) ? _dialog.Title : Creating ? "Создание физического лица" :
         _request?.EditCard == true ? _request.CardId > 0 ? "Карточка физического лица" : "Новая карточка физического лица" : "Данные частного лица";
@@ -370,8 +378,7 @@
             _initialAssignments = AssignmentsFingerprint();
             _loaded = true;
             _ready = true;
-            if (!SupportsWrite)
-                _error = "Создание и изменение версий реквизитов будет доступно после этапа P25. Форма открыта только для просмотра.";
+            if (!SupportsWrite) _error = "Недостаточно прав для изменения физического лица.";
             _focusVersion++;
         }
         catch (OperationCanceledException) when (version != _version || _lifetime.IsCancellationRequested) { }
@@ -442,8 +449,8 @@
         }
         if (!SupportsWrite)
         {
-            _error = "Создание и изменение версий реквизитов будет доступно после этапа P25.";
-            return new(PersonSaveStatus.Denied, 0, [], "P25");
+            _error = "Недостаточно прав для изменения физического лица.";
+            return new(PersonSaveStatus.Denied, 0, [], "Access");
         }
         var card = NaturalPersonRules.Clone(_card);
         var creating = card.КодЛица == 0;
@@ -517,6 +524,8 @@
         return new PersonCompositeSaveRequest(NaturalPersonRules.ForSave(card)) with
         {
             Confirmation = confirmation,
+            RequisitesOperation = card.WhatDo is SaveAction.СоздатьКарточку or SaveAction.РедактироватьКарточку,
+            UpdatePersonFirst = card.WhatDo is SaveAction.СоздатьКарточку or SaveAction.РедактироватьКарточку,
             Types = creating ? new PersonTypeWriteRequest(0, 2, 0, [], typeIds) : null,
             ResponsibleEmployees = creating ? new ResponsibleMergeRequest(0, 0, [], responsibleIds) : null,
             EmployerId = creating ? employerId : null
@@ -531,7 +540,7 @@
             await ReturnSavedAsync(_savedResult);
             return;
         }
-        if (result.Stage is "Validation" or "DuplicateCanceled" or "DeliveryError" or "P25") return;
+        if (result.Stage is "Validation" or "DuplicateCanceled" or "DeliveryError" or "Access") return;
         _error = result.Status switch
         {
             PersonSaveStatus.Issues => "Совпадения не подтверждены. Проверьте данные.",
@@ -680,17 +689,7 @@
 
     private void ChangeForm(int? value)
     {
-        if (_card is null) return;
-        var old = _card.КодОргПравФормы;
-        _card.КодОргПравФормы = value;
-        _card.Кличка = NaturalPersonRules.ChangeIncorporationForm(_card.Кличка, old, value);
-        if (value is null)
-        {
-            _card.ОКОНХ = "";
-            _card.ОКВЭД = "";
-            _card.КПП = "";
-            _card.КодЖД = "";
-        }
+        if (_card is not null) NaturalPersonRules.ChangeIncorporationForm(_card, value);
     }
 
     private RenderFragment NameField(string key, string label, string? value, Action<string?> change,
@@ -749,6 +748,45 @@
         card.КодТерритории, card.КодБизнесПроекта, card.КодОргПравФормы, card.ИНН, card.ОГРН, card.ОКПО,
         card.ОКОНХ, card.ОКВЭД, card.КПП, card.КодЖД, card.АдресЮридический, card.АдресЮридическийЛат,
         card.Примечание, card.Проверено);
+
+    private async Task DeleteAsync()
+    {
+        if (_savedResult is { } saved)
+        {
+            await ReturnSavedAsync(saved);
+            return;
+        }
+        if (!CanDeleteVersion || _busy || _saveUncertain || _card is null || _disposed) return;
+        _busy = true;
+        _error = null;
+        try
+        {
+            var parameters = new DialogParameters<ConfirmDialog>
+            {
+                { item => item.Title, "Удаление версии реквизитов" },
+                { item => item.Message, "Удалить выбранную версию реквизитов? Остальные версии сохранятся." },
+                { item => item.ConfirmText, "Удалить" },
+                { item => item.CancelText, "Отмена" }
+            };
+            var dialog = await Dialogs.ShowExAsync<ConfirmDialog>("Удаление версии реквизитов", parameters,
+                new DialogOptionsEx { DragMode = MudDialogDragMode.Simple, BackdropClick = false });
+            if ((await dialog.Result).Canceled || _disposed) return;
+            var result = await NaturalPersonData.DeleteAsync(Persons, Users, await PrincipalAsync(),
+                _card.КодКарточки, _card.КодЛица, _lifetime.Token);
+            if (result.Status != PersonSaveStatus.Saved)
+            {
+                _error = "Версия не удалена: она отсутствует, принадлежит другому лицу, стала последней или недоступна для записи.";
+                return;
+            }
+            _savedResult = new(result.NewId, _card.Кличка ?? "", _dialog?.SectionId);
+            await ReturnSavedAsync(_savedResult);
+        }
+        catch (SqlException)
+        {
+            _error = "Не удалось удалить версию реквизитов. Подробности ошибки приведены выше.";
+        }
+        finally { _busy = false; }
+    }
 
     private async Task OpenTypesAsync()
     {
