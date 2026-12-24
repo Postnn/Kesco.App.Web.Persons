@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Clayzor.Lib.Entities.Persons;
 
 namespace Kesco.App.Web.Persons.Services;
 
@@ -14,6 +15,32 @@ public static class PersonDialogResult
 
     /// <summary>Формирует строку ID + U+001F + label для старого клиента.</summary>
     public static string LegacyText(PersonChoice choice) => $"{choice.Id}\u001F{choice.Label}";
+
+    /// <summary>Разбирает типизированный результат Card с включительными календарными датами.</summary>
+    public static PersonCardPeriodChoice? ParsePeriod(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return null;
+        try
+        {
+            using var document = JsonDocument.Parse(json);
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object ||
+                !root.TryGetProperty("PersonID", out var id) || !id.TryGetInt32(out var personId) || personId <= 0)
+                return null;
+            DateTime? ReadDay(string name)
+            {
+                if (!root.TryGetProperty(name, out var value) || value.ValueKind == JsonValueKind.Null) return null;
+                return value.ValueKind == JsonValueKind.String && value.TryGetDateTime(out var day) ? day.Date : throw new FormatException();
+            }
+            var from = ReadDay("From");
+            var to = ReadDay("To");
+            return from.HasValue && to.HasValue && from > to ? null : new(personId, from, to);
+        }
+        catch (Exception error) when (error is JsonException or FormatException or InvalidOperationException)
+        {
+            return null;
+        }
+    }
 
     /// <summary>Разбирает строго типизированный массив; пустой массив не является выбором.</summary>
     public static IReadOnlyList<PersonChoice> ParseSelection(string? json)

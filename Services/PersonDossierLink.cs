@@ -16,7 +16,7 @@ public sealed record PersonDossierLink(string? Address, string? Error)
 public static class PersonDossierLinks
 {
     private static readonly HashSet<string> KnownLocalRoutes = new(StringComparer.OrdinalIgnoreCase)
-        { "Search", "Search.aspx", "Dossier", "Dossier.aspx", "Employee.aspx", "Link", "Link.aspx", "Link/Index" };
+        { "Search", "Search.aspx", "Dossier", "Dossier.aspx", "Employee.aspx", "Card", "Card.aspx", "Card/Index", "Natural", "Natural.aspx", "Natural/Index", "Link", "Link.aspx", "Link/Index" };
 
     /// <summary>Разрешает FormURL, URI_, URLParameters и специальные пункты 9/10.</summary>
     public static PersonDossierLink Resolve(PersonMenuItem item, int personId, int personType, IConfiguration config,

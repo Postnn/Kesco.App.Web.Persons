@@ -1,0 +1,753 @@
+@page "/Natural"
+@page "/Natural.aspx"
+@page "/Natural/Index"
+@using System.Text.Json
+@using Clayzor.Lib.DALC
+@using Clayzor.Lib.Entities.Inventory
+@using Clayzor.Lib.Entities.Persons
+@using Clayzor.Lib.Entities.PersonTypes
+@using Clayzor.Lib.Web.Controls.Components.Select
+@using Clayzor.Lib.Web.Controls.Services
+@using Clayzor.Lib.Web.DBSelect.Persons
+@using Kesco.App.Web.Persons.Services
+@using Microsoft.AspNetCore.WebUtilities
+@using Microsoft.Data.SqlClient
+@implements IDisposable
+@inject NavigationManager Navigation
+@inject AuthenticationStateProvider Auth
+@inject IJSRuntime JS
+@inject IConfiguration Config
+@inject IDialogService Dialogs
+@inject ClaySelectAdvancedSearchService AdvancedSearch
+@inject PersonTypeSelectionSession Types
+@inject PersonSaveOperationSession SaveSession
+
+<PageTitle>@Title</PageTitle>
+<ClayPageHeader Title="@Title" />
+<NavigationLock ConfirmExternalNavigation="Modified" OnBeforeInternalNavigation="BeforeNavigationAsync" />
+<EditForm Model="_formModel" OnSubmit="@(async _ => await SaveAsync())">
+    <ClayEntityForm Loading="_busy" LoadingText="@(_loaded ? "Сохранение физического лица…" : "Загрузка физического лица…")"
+                    Changed="@(_change is not null ? new ClayChangeInfo(_change.Value.By, null, _change.Value.At) : null)">
+        <Toolbar>
+            <ClayToolbar>
+                <ClayToolbarButton Options="_accept" Disabled="_busy || !_ready" OnClick="SaveAsync" />
+                <ClayToolbarButton Options="_cancel" Disabled="_busy" OnClick="CancelAsync" />
+            </ClayToolbar>
+        </Toolbar>
+        <ChildContent>
+            @if (_error is not null)
+            {
+                <ClayAlert Severity="Severity.Warning" Message="@_error" />
+            }
+            @if (_ready && _card is not null && _request is not null)
+            {
+                <ClayEditorFocusScope @key="_focusVersion" Label="Поля физического лица" Ready="_ready" Inert="_busy">
+                    <MudText Typo="Typo.h6">@_card.Кличка</MudText>
+                    @if (ShowRequisites)
+                    {
+                        <div class="d-flex flex-wrap gap-3">
+                            <ClayDatePicker Value="_card.От" ValueChanged="value => _card.От = value" Options="_fromOptions" />
+                            <ClayDatePicker Value="_card.До" ValueChanged="value => _card.До = value" Options="_toOptions" />
+                        </div>
+                        @NameField("lastRus", "Фамилия", _card.ФамилияРус, value => _card.ФамилияРус = value, NaturalNameField.LastName)
+                        @NameField("firstRus", "Имя", _card.ИмяРус, value => _card.ИмяРус = value, NaturalNameField.FirstName)
+                        @NameField("middleRus", "Отчество", _card.ОтчествоРус, value => _card.ОтчествоРус = value, NaturalNameField.MiddleName)
+                        <ClayFieldChange Changed="Changed(_baseline?.КодОргПравФормы, _card.КодОргПравФормы)">
+                            <ClayDropDownList TItem="PersonFilterLookup" TValue="int?" Items="LegalForms"
+                                ValueSelector="@(item => (int?)item.Id)" TextSelector="@(item => item.Name)"
+                                Value="_card.КодОргПравФормы" ValueChanged="ChangeForm" Options="_formOptions" />
+                        </ClayFieldChange>
+                        <ClayFieldChange Changed="Changed(_baseline?.Кличка, _card.Кличка)">
+                            @if (Creating)
+                            {
+                                <ClayDropDownList TItem="string" TValue="string" Items="NicknameItems" ValueSelector="@(value => value)"
+                                    TextSelector="@(value => value)" Value="_card.Кличка" ValueChanged="value => _card.Кличка = value" Options="_nicknameOptions" />
+                            }
+                            else
+                            {
+                                <ClayTextBox Value="_card.Кличка" ValueChanged="value => _card.Кличка = value" Options="@Text("nickname", "Псевдоним", 50, true)" />
+                            }
+                        </ClayFieldChange>
+                        <ClayFieldChange Changed="Changed(_baseline?.Пол, _card.Пол)">
+                            <ClayField Options="_sexField">
+                                <ClayRadioGroup TValue="char?" Value="_card.Пол" ValueChanged="value => _card.Пол = value" Items="_sexOptions" />
+                            </ClayField>
+                        </ClayFieldChange>
+                        <ClayFieldChange Changed="Changed(_baseline?.АдресЮридический, _card.АдресЮридический)">
+                            <ClayTextBox Value="_card.АдресЮридический" ValueChanged="value => _card.АдресЮридический = value" Options="@Text("address", "Адрес регистрации", 300)" />
+                        </ClayFieldChange>
+                        <ClayFieldChange Changed="Changed(_baseline?.АдресЮридическийЛат, _card.АдресЮридическийЛат)">
+                            <ClayTextBox Value="_card.АдресЮридическийЛат" ValueChanged="value => _card.АдресЮридическийЛат = value" Options="@Text("addressLat", "Адрес регистрации (латиница)", 300)" />
+                        </ClayFieldChange>
+                        @if (_card.КодОргПравФормы is not null)
+                        {
+                            @RegistrationField("okonh", "ОКОНХ", _card.ОКОНХ, value => _card.ОКОНХ = value, _baseline?.ОКОНХ)
+                            @RegistrationField("okved", "ОКВЭД", _card.ОКВЭД, value => _card.ОКВЭД = value, _baseline?.ОКВЭД)
+                            @RegistrationField("kpp", "КПП", _card.КПП, value => _card.КПП = value, _baseline?.КПП)
+                            @RegistrationField("rwid", "Код ЖД", _card.КодЖД, value => _card.КодЖД = value, _baseline?.КодЖД)
+                        }
+                    }
+                    @if (ShowPersonData)
+                    {
+                        <ClayFieldChange Changed="Changed(_baseline?.КодТерритории, _card.КодТерритории)">
+                            <ClaySelect TItem="PersonFilterLookup" TValue="int?" DataSource="CountryData"
+                                ValueSelector="@(item => (int?)item.Id)" TextSelector="@(item => item.Name)"
+                                Value="_card.КодТерритории" ValueChanged="value => _card.КодТерритории = value" Options="_countryOptions" />
+                        </ClayFieldChange>
+                        <ClayFieldChange Changed="Changed(_baseline?.ДатаРождения, _card.ДатаРождения)">
+                            <ClayDatePicker Value="_card.ДатаРождения" ValueChanged="value => _card.ДатаРождения = value" Options="_birthdayOptions" />
+                        </ClayFieldChange>
+                        @if (CanSelectProject)
+                        {
+                            <ClayFieldChange Changed="Changed(_baseline?.КодБизнесПроекта, _card.КодБизнесПроекта)">
+                                <ClaySelect TItem="PersonFilterLookup" TValue="int?" DataSource="ProjectData"
+                                    ValueSelector="@(item => (int?)item.Id)" TextSelector="@(item => item.Name)"
+                                    Value="_card.КодБизнесПроекта" ValueChanged="value => _card.КодБизнесПроекта = value" Options="_projectOptions" />
+                            </ClayFieldChange>
+                        }
+                        @RegistrationField("inn", "ИНН", _card.ИНН, value => _card.ИНН = value, _baseline?.ИНН)
+                        @RegistrationField("ogrn", "ОГРН", _card.ОГРН, value => _card.ОГРН = value, _baseline?.ОГРН)
+                        @RegistrationField("okpo", "ОКПО", _card.ОКПО, value => _card.ОКПО = value, _baseline?.ОКПО)
+                        <ClayFieldChange Changed="Changed(_baseline?.Примечание, _card.Примечание)">
+                            <ClayTextArea Value="_card.Примечание" ValueChanged="value => _card.Примечание = value" Options="_commentOptions" />
+                        </ClayFieldChange>
+                        <ClayCheckbox State="_card.Проверено" ReadOnly="true" Label="Проверено" />
+                        @if (Creating)
+                        {
+                            <ClaySelect TItem="PersonLookup" TValue="int?" DataSource="_employerSource"
+                                SelectedItem="_employerItem" SelectedItemChanged="value => _employerItem = value"
+                                ValueSelector="@(item => (int?)item.Id)" TextSelector="@(item => item.Name)"
+                                Value="_employerId" ValueChanged="value => _employerId = value" Options="_employerOptions" />
+                        }
+                    }
+                    @if (Creating)
+                    {
+                        <ClayField Options="_typesField">
+                            <div>
+                                <ClayButton Icon="@Icons.Material.Filled.Add" Text="Добавить типы лиц" Disabled="_opening" OnClick="OpenTypesAsync" />
+                                @foreach (var item in Types.Current)
+                                {
+                                    <div>
+                                        <ClayButton Icon="@Icons.Material.Filled.Remove" Text="Удалить тип" OnClick="@(() => Types.Remove(item.Id))" />
+                                        <span>@item.CatalogName / @item.ThemeName</span>
+                                    </div>
+                                }
+                            </div>
+                        </ClayField>
+                        <ClayField Options="_responsibleField">
+                            <div>
+                                <ClayButton Icon="@Icons.Material.Filled.Edit" Text="Выбрать ответственных" Disabled="_opening" OnClick="OpenResponsibleAsync" />
+                                @foreach (var id in _responsibleIds)
+                                {
+                                    <div>
+                                        <ClayButton Icon="@Icons.Material.Filled.Remove" Text="Удалить ответственного" OnClick="@(() => RemoveResponsible(id))" />
+                                        <span>@ResponsibleName(id)</span>
+                                    </div>
+                                }
+                            </div>
+                        </ClayField>
+                    }
+                </ClayEditorFocusScope>
+            }
+        </ChildContent>
+    </ClayEntityForm>
+</EditForm>
+
+@code {
+    private readonly object _formModel = new();
+    private readonly CancellationTokenSource _lifetime = new();
+    private readonly Dictionary<string, ClayTextBoxOptions> _textOptions = [];
+    private readonly Dictionary<string, ClayFieldOptions> _fieldOptions = [];
+    private readonly ClayToolbarButtonOptions _accept = new() { Text = "ОК", Icon = Icons.Material.Filled.Check, Color = Color.Primary, Variant = Variant.Filled };
+    private readonly ClayToolbarButtonOptions _cancel = new() { Text = "Отмена", Icon = Icons.Material.Filled.Cancel };
+    private readonly ClayDatePickerOptions _fromOptions = new() { Label = "С" };
+    private readonly ClayDatePickerOptions _toOptions = new() { Label = "По" };
+    private readonly ClayDatePickerOptions _birthdayOptions = new() { Label = "Дата рождения" };
+    private readonly ClayDropDownListOptions _formOptions = new() { Label = "Организационно-правовая форма" };
+    private readonly ClayDropDownListOptions _nicknameOptions = new() { Label = "Псевдоним", Required = true };
+    private readonly ClayTextAreaOptions _commentOptions = new() { Label = "Примечание", Lines = 2, MaxLength = 300, Immediate = true };
+    private readonly ClaySelectOptions _countryOptions = new() { Label = "Страна регистрации" };
+    private readonly ClaySelectOptions _projectOptions = new() { Label = "Бизнес-проект" };
+    private readonly ClaySelectOptions _employerOptions = new() { Label = "Работодатель" };
+    private readonly ClayRadioOption<char?>[] _sexOptions = [new('М', "Мужской"), new('Ж', "Женский")];
+    private CancellationTokenSource? _pending;
+    private CancellationTokenSource? _savePending;
+    private NaturalPersonRequest? _request;
+    private PersonDialogEntry? _dialog;
+    private NaturalPersonReadResult? _loadedData;
+    private IndividualCardForSave? _card;
+    private IndividualCardForSave? _baseline;
+    private string? _initialAssignments;
+    private PersonSimpleSelectDataSource? _employerSource;
+    private PersonLookup? _employerItem;
+    private NaturalTranslitSession _translit = new();
+    private IReadOnlyList<PersonFilterLookup> _forms = [];
+    private int? _employerId;
+    private int[] _responsibleIds = [];
+    private Dictionary<int, string> _responsibleNames = [];
+    private (int? By, DateTime? At)? _change;
+    private string? _error;
+    private string? _requestId;
+    private bool _ready;
+    private bool _loaded;
+    private bool _busy = true;
+    private bool _loadPending;
+    private bool _cancelPending;
+    private bool _opening;
+    private bool _completed;
+    private bool _disposed;
+    private int _savedPersonId;
+    private int _version;
+    private int _focusVersion;
+    private long _selectionVersion;
+
+    [Inject(Key = "DS_person")] private DbManager Persons { get; set; } = null!;
+    [Inject(Key = "DS_user")] private DbManager Users { get; set; } = null!;
+    [Inject(Key = "project")] private PersonFilterLookupDataSource ProjectData { get; set; } = null!;
+    [Inject(Key = "country")] private PersonFilterLookupDataSource CountryData { get; set; } = null!;
+    [Inject(Key = "incorporationForm")] private PersonFilterLookupDataSource IncorporationFormData { get; set; } = null!;
+    private Employee? CurrentUser { get; set; }
+    private bool Creating => _card?.КодЛица == 0;
+    private bool ShowRequisites => Creating || _request?.EditCard == true;
+    private bool ShowPersonData => !_request?.EditCard == true;
+    private bool CanSelectProject => CurrentUser is not null && PersonAccessPolicy.CanSelectBusinessProject(CurrentUser);
+    private string Title => !string.IsNullOrWhiteSpace(_dialog?.Title) ? _dialog.Title : Creating ? "Создание физического лица" :
+        _request?.EditCard == true ? _request.CardId > 0 ? "Карточка физического лица" : "Новая карточка физического лица" : "Данные частного лица";
+    private bool Modified => _card is not null &&
+        (!string.Equals(Fingerprint(_card), Fingerprint(_baseline), StringComparison.Ordinal) ||
+         _initialAssignments != AssignmentsFingerprint());
+    private IReadOnlyList<string> NicknameItems
+    {
+        get
+        {
+            if (_card is null) return [];
+            var variants = NaturalPersonRules.NicknameVariants(_card).ToList();
+            if (!string.IsNullOrWhiteSpace(_card.Кличка) && !variants.Contains(_card.Кличка)) variants.Insert(0, _card.Кличка);
+            return variants;
+        }
+    }
+    private IEnumerable<PersonFilterLookup> LegalForms
+    {
+        get
+        {
+            var forms = _forms.Where(item => item.PersonKind is null or 2);
+            if (_card?.КодОргПравФормы is int selected && forms.All(item => item.Id != selected))
+                forms = _forms.Where(item => item.Id == selected).Concat(forms);
+            return forms;
+        }
+    }
+
+    /// <inheritdoc />
+    protected override void OnParametersSet()
+    {
+        _pending?.Cancel();
+        _savePending?.Cancel();
+        _version++;
+        _request = null;
+        _dialog = null;
+        _loadedData = null;
+        _card = null;
+        _baseline = null;
+        _initialAssignments = null;
+        _ready = false;
+        _loaded = false;
+        _busy = true;
+        _completed = false;
+        _savedPersonId = 0;
+        _error = null;
+        CurrentUser = null;
+        _translit = new NaturalTranslitSession();
+        _employerSource?.Dispose();
+        _employerSource = null;
+        try
+        {
+            var address = new Uri(Navigation.Uri);
+            _request = NaturalPersonRequest.Parse(address);
+            _dialog = PersonDialogEntry.Parse(address, Config);
+            _requestId = QueryHelpers.ParseQuery(address.Query).GetValueOrDefault("requestId").ToString();
+            _loadPending = true;
+        }
+        catch (FormatException error)
+        {
+            _error = error.Message;
+            _loadPending = false;
+        }
+    }
+
+    /// <inheritdoc />
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!_loadPending) return;
+        _loadPending = false;
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        if (_request is null || _dialog is null || _disposed) return;
+        _pending?.Cancel();
+        var pending = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+        _pending = pending;
+        var version = ++_version;
+        _busy = true;
+        _ready = false;
+        _error = null;
+        try
+        {
+            var login = (await Auth.GetAuthenticationStateAsync()).User.Identity?.Name;
+            CurrentUser = await Employee.GetCurrentWithRolesAsync(Users, login, pending.Token);
+            if (CurrentUser is not { Id: > 0 })
+            {
+                _error = "Не удалось подтвердить текущего сотрудника.";
+                return;
+            }
+            var loaded = await NaturalPersonData.ReadAsync(Persons, _request.CardId, _request.PersonId,
+                _request.EditCard, pending.Token);
+            if (version != _version) return;
+            if (loaded is null)
+            {
+                _error = "Лицо или карточка не найдены, недоступны либо конфликтуют с параметрами.";
+                return;
+            }
+            _loadedData = loaded;
+            _card = loaded.Card;
+            _baseline = NaturalPersonRules.Clone(loaded.Card);
+            _change = loaded.ChangedBy.HasValue || loaded.ChangedAt.HasValue ? (loaded.ChangedBy, loaded.ChangedAt) : null;
+            _request.ApplyText(_card);
+            _request.ApplyPeriod(_card);
+            _employerId = _request.EmployerId;
+            _responsibleIds = loaded.ResponsibleIds.ToArray();
+            if (Creating && _responsibleIds.Length == 0) _responsibleIds = [CurrentUser.Id];
+            _responsibleNames = Creating && _responsibleIds.SequenceEqual([CurrentUser.Id])
+                ? new() { [CurrentUser.Id] = CurrentUser.Name } : [];
+            if (_responsibleIds.Length > 0 && _responsibleNames.Count == 0)
+                _responsibleNames = (await EmployeeSearchData.ReadNamesAsync(Users, _responsibleIds, pending.Token))
+                    .ToDictionary(item => item.Id, item => item.Name);
+            Types.Initialize(loaded.TypeIds);
+            _forms = (await IncorporationFormData.GetAllAsync(pending.Token)).ToArray();
+            if (Creating)
+            {
+                _employerSource = new(Persons.CreateIndependent(), new PersonSimpleSearchFilter { PersonTypes = [1] });
+                if (_employerId is > 0)
+                {
+                    _employerItem = await _employerSource.GetByIdAsync(_employerId, pending.Token);
+                    if (_employerItem is null)
+                    {
+                        _error = "Работодатель не найден или имеет недопустимый тип.";
+                        return;
+                    }
+                }
+            }
+            _initialAssignments = AssignmentsFingerprint();
+            _loaded = true;
+            _ready = true;
+            _focusVersion++;
+        }
+        catch (OperationCanceledException) when (version != _version || _lifetime.IsCancellationRequested) { }
+        catch (SqlException)
+        {
+            if (version == _version) _error = "Не удалось загрузить физическое лицо. Подробности ошибки приведены выше.";
+        }
+        finally
+        {
+            if (version == _version)
+            {
+                _busy = false;
+                if (!_disposed) await InvokeAsync(StateHasChanged);
+            }
+            if (_pending == pending) _pending = null;
+            pending.Dispose();
+        }
+    }
+
+    private async Task SaveAsync()
+    {
+        if (_completed || _disposed) return;
+        if (_savedPersonId > 0)
+        {
+            await ReturnSavedAsync(_savedPersonId, _card?.Кличка ?? "");
+            return;
+        }
+        if (_busy || !_ready || _card is null) return;
+        var version = _version;
+        var pending = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+        _savePending = pending;
+        _busy = true;
+        _error = null;
+        try
+        {
+            var result = await SaveSession.RunAsync(SaveCoreAsync, pending.Token);
+            if (result is not null && version == _version) await HandleSaveResultAsync(result);
+        }
+        catch (OperationCanceledException) when (version != _version || pending.IsCancellationRequested) { }
+        catch (SqlException)
+        {
+            if (version == _version)
+                _error = "Не удалось сохранить физическое лицо. Подробности ошибки приведены выше. Введённые данные сохранены.";
+        }
+        finally
+        {
+            if (version == _version) _busy = false;
+            if (ReferenceEquals(_savePending, pending)) _savePending = null;
+            pending.Dispose();
+        }
+    }
+
+    private async Task<PersonSaveOperationResult> SaveCoreAsync(CancellationToken token)
+    {
+        if (_card is null || _request is null) return new(PersonSaveStatus.Denied, 0, [], "Validation");
+        var errors = NaturalPersonRules.Validate(_card, Creating, _employerId, Types.SelectedIds.Count, _responsibleIds.Length);
+        if (errors.Count > 0)
+        {
+            _error = string.Join(" ", errors);
+            return new(PersonSaveStatus.Denied, 0, [], "Validation");
+        }
+        await EnsureTranslationsAsync(token);
+        errors = NaturalPersonRules.Validate(_card, Creating, _employerId, Types.SelectedIds.Count, _responsibleIds.Length);
+        if (errors.Count > 0)
+        {
+            _error = string.Join(" ", errors);
+            return new(PersonSaveStatus.Denied, 0, [], "Validation");
+        }
+        if (await NaturalPersonData.NicknameExistsAsync(Persons, _card.Кличка, _card.КодЛица, token))
+        {
+            _error = "Другое лицо с таким псевдонимом уже существует.";
+            return new(PersonSaveStatus.Denied, 0, [], "Validation");
+        }
+        var result = await PersonCompositeSaveData.SaveAsync(Persons, Users, await PrincipalAsync(),
+            CompositeRequest(null), token);
+        if (result.Status != PersonSaveStatus.Issues) return result;
+        return await ConfirmIssuesAsync(result.Issues, token);
+    }
+
+    private async Task<PersonSaveOperationResult> ConfirmIssuesAsync(IReadOnlyList<PersonSaveIssue> issues, CancellationToken token)
+    {
+        if (_card is null || CurrentUser is null) return new(PersonSaveStatus.Denied, 0, [], "Card");
+        var fields = EditorFields();
+        var snapshot = PersonDuplicatePolicy.Snapshot(fields);
+        var parameters = new DialogParameters<PersonDuplicatesDialog>
+        {
+            { item => item.Issues, issues }, { item => item.CurrentUser, CurrentUser },
+            { item => item.TargetPersonId, _card.КодЛица },
+            { item => item.WriteGranted, Creating || _loadedData?.AccessLevel >= 2 },
+            { item => item.EditorFields, fields }, { item => item.DataSnapshot, snapshot }
+        };
+        var dialog = await Dialogs.ShowExAsync<PersonDuplicatesDialog>("Найдены совпадения лиц", parameters,
+            new DialogOptionsEx { DragMode = MudDialogDragMode.Simple, BackdropClick = false });
+        if (await dialog.Result is not { Canceled: false, Data: PersonDuplicateDecision decision })
+            return new(PersonSaveStatus.Denied, 0, [], "DuplicateCanceled");
+        if (decision.Outcome == PersonDuplicateOutcome.Existing)
+            return new(PersonSaveStatus.Saved, decision.PersonId, [], "Existing");
+        var confirmation = new PersonSaveConfirmation(_card.КодЛица, snapshot,
+            PersonDuplicatePolicy.Snapshot(EditorFields()), issues);
+        return await PersonCompositeSaveData.SaveAsync(Persons, Users, await PrincipalAsync(),
+            CompositeRequest(confirmation), token);
+    }
+
+    private PersonCompositeSaveRequest CompositeRequest(PersonSaveConfirmation? confirmation)
+    {
+        var creating = Creating;
+        return new PersonCompositeSaveRequest(NaturalPersonRules.ForSave(_card!)) with
+        {
+            Confirmation = confirmation,
+            Types = creating ? new PersonTypeWriteRequest(0, 2, 0, [], Types.SelectedIds.ToArray()) : null,
+            ResponsibleEmployees = creating ? new ResponsibleMergeRequest(0, 0, [], _responsibleIds) : null,
+            EmployerId = creating ? _employerId : null
+        };
+    }
+
+    private async Task HandleSaveResultAsync(PersonSaveOperationResult result)
+    {
+        if (result.Status == PersonSaveStatus.Saved)
+        {
+            _savedPersonId = result.NewId;
+            var label = result.Stage == "Existing"
+                ? result.NewId.ToString() : _card?.Кличка ?? "";
+            await ReturnSavedAsync(result.NewId, label);
+            return;
+        }
+        if (result.Stage is "Validation" or "DuplicateCanceled") return;
+        _error = result.Status switch
+        {
+            PersonSaveStatus.Issues => "Совпадения не подтверждены. Проверьте данные.",
+            PersonSaveStatus.Conflict => "Данные изменились. Перечитайте форму через отмену с обновлением.",
+            _ when result.Stage == "EmployerLink" => "Операция отменена: не удалось создать связь с работодателем.",
+            _ when result.Stage == "Types" => "Операция отменена: не удалось назначить типы лица.",
+            _ when result.Stage == "ResponsibleEmployees" => "Операция отменена: не удалось назначить ответственных.",
+            _ => "Недопустимые данные, недостаточно прав или не подтверждён код лица."
+        };
+    }
+
+    private async Task ReturnSavedAsync(int id, string label)
+    {
+        if (id <= 0 || _dialog is null) return;
+        if (_dialog.Return == PersonReturnMode.Browse)
+        {
+            _completed = true;
+            Navigation.NavigateTo(QueryHelpers.AddQueryString(Navigation.ToAbsoluteUri("Dossier.aspx").AbsoluteUri, "id", id.ToString()));
+            return;
+        }
+        var choice = new PersonChoice(id, label);
+        var sent = _dialog.Return switch
+        {
+            PersonReturnMode.Clay => await JS.InvokeAsync<bool>("claySelectAdvancedSearch.returnValue", _lifetime.Token,
+                _requestId, new[] { new { value = id, label, sectionId = _dialog.SectionId } }),
+            PersonReturnMode.Mvc => await ClayDialogResult.ReturnAsync(JS, Navigation, Config,
+                new[] { new { value = id.ToString(), label, sectionId = _dialog.SectionId } }, false),
+            _ => await ClayDialogResult.ReturnAsync(JS, Navigation, Config, PersonDialogResult.LegacyText(choice), false)
+        };
+        if (sent) _completed = true;
+        else _error = "Лицо сохранено, но результат не передан. Повторите возврат: повторная запись не будет выполнена.";
+    }
+
+    private async Task<string?> PrincipalAsync() =>
+        (await Auth.GetAuthenticationStateAsync()).User.Identity?.Name;
+
+    private IReadOnlyList<string?> EditorFields() => _card is null ? [] :
+    [
+        _card.КодЛица.ToString(), _card.КодКарточки.ToString(), _card.Кличка, _card.ФамилияРус, _card.ИмяРус,
+        _card.ОтчествоРус, _card.ФамилияЛат, _card.ИмяЛат, _card.ОтчествоЛат, _card.Пол?.ToString(),
+        _card.ДатаРождения?.ToString("O"), _card.От?.ToString("O"), _card.До?.ToString("O"),
+        _card.КодТерритории?.ToString(), _card.КодБизнесПроекта?.ToString(), _card.КодОргПравФормы?.ToString(),
+        _card.ИНН, _card.ОГРН, _card.ОКПО, _card.ОКОНХ, _card.ОКВЭД, _card.КПП, _card.КодЖД,
+        _card.АдресЮридический, _card.АдресЮридическийЛат, _card.Примечание, _card.Проверено.ToString(),
+        _employerId?.ToString(), string.Join(',', Types.SelectedIds), string.Join(',', _responsibleIds)
+    ];
+
+    private async Task EnsureTranslationsAsync(CancellationToken token)
+    {
+        foreach (var field in new[] { NaturalNameField.LastName, NaturalNameField.FirstName, NaturalNameField.MiddleName })
+        {
+            var source = Source(field);
+            var target = Translation(field);
+            if (string.IsNullOrWhiteSpace(source) || source.All(char.IsAscii) || !string.IsNullOrWhiteSpace(target)) continue;
+            var request = _translit.Begin(field, source);
+            var translated = await EmployeeFields.TransliterateAsync(Users, source);
+            ApplyTranslation(_translit.Apply(request, Source(field), translated), field);
+        }
+    }
+
+    private async Task TranslateAsync(NaturalNameField field)
+    {
+        if (_busy || string.IsNullOrWhiteSpace(Source(field))) return;
+        var request = _translit.BeginExplicit(field, Source(field));
+        try
+        {
+            var translated = await EmployeeFields.TransliterateAsync(Users, Source(field)!);
+            ApplyTranslation(_translit.Apply(request, Source(field), translated), field);
+        }
+        catch (SqlException)
+        {
+            _error = "Не удалось выполнить транслитерацию. Подробности ошибки приведены выше.";
+        }
+    }
+
+    private void ApplyTranslation(string? value, NaturalNameField field)
+    {
+        if (value is null || _card is null) return;
+        switch (field)
+        {
+            case NaturalNameField.LastName: _card.ФамилияЛат = value; break;
+            case NaturalNameField.FirstName: _card.ИмяЛат = value; break;
+            case NaturalNameField.MiddleName: _card.ОтчествоЛат = value; break;
+        }
+    }
+
+    private string? Source(NaturalNameField field) => _card is null ? null : field switch
+    {
+        NaturalNameField.LastName => _card.ФамилияРус,
+        NaturalNameField.FirstName => _card.ИмяРус,
+        _ => _card.ОтчествоРус
+    };
+
+    private string? Translation(NaturalNameField field) => _card is null ? null : field switch
+    {
+        NaturalNameField.LastName => _card.ФамилияЛат,
+        NaturalNameField.FirstName => _card.ИмяЛат,
+        _ => _card.ОтчествоЛат
+    };
+
+    private void ChangeForm(int? value)
+    {
+        if (_card is null) return;
+        var old = _card.КодОргПравФормы;
+        _card.КодОргПравФормы = value;
+        _card.Кличка = NaturalPersonRules.ChangeIncorporationForm(_card.Кличка, old, value);
+    }
+
+    private RenderFragment NameField(string key, string label, string? value, Action<string?> change,
+        NaturalNameField field) => @<ClayFieldChange Changed="Changed(Fingerprint(_baseline), Fingerprint(_card))">
+        <div class="d-flex align-center gap-2">
+            <ClayTextBox Value="value" ValueChanged="change" Options="@Text(key, label, 50)" />
+            <ClayButton Icon="@Icons.Material.Filled.Translate" Text="@($"Перевести: {label}")" OnClick="@(() => TranslateAsync(field))" />
+            <ClayTextBox Value="Translation(field)" ValueChanged="text => ChangeTranslation(field, text)" Options="@Text(key + "Lat", label + " (латиница)", 50)" />
+        </div>
+    </ClayFieldChange>;
+
+    private RenderFragment RegistrationField(string key, string label, string? value, Action<string?> change, string? original) =>
+        @<ClayFieldChange Changed="Changed(original, value)">
+            <ClayTextBox Value="value" ValueChanged="change" Options="@Text(key, label, 20)" />
+        </ClayFieldChange>;
+
+    private void ChangeTranslation(NaturalNameField field, string? value)
+    {
+        _translit.MarkManual(field);
+        switch (field)
+        {
+            case NaturalNameField.LastName: _card!.ФамилияЛат = value; break;
+            case NaturalNameField.FirstName: _card!.ИмяЛат = value; break;
+            case NaturalNameField.MiddleName: _card!.ОтчествоЛат = value; break;
+        }
+    }
+
+    private ClayTextBoxOptions Text(string key, string label, int maxLength, bool required = false)
+    {
+        if (_textOptions.TryGetValue(key, out var options)) return options;
+        options = new() { Label = label, MaxLength = maxLength, Required = required };
+        _textOptions[key] = options;
+        return options;
+    }
+
+    private ClayFieldOptions Field(string key, string label, bool required = false)
+    {
+        if (_fieldOptions.TryGetValue(key, out var options)) return options;
+        options = new() { Label = label, Required = required };
+        _fieldOptions[key] = options;
+        return options;
+    }
+
+    private ClayFieldOptions _sexField => Field("sex", "Пол", true);
+    private ClayFieldOptions _typesField => Field("types", "Типы лиц");
+    private ClayFieldOptions _responsibleField => Field("responsible", "Ответственные сотрудники", true);
+
+    private string AssignmentsFingerprint() => string.Join('\u001f', _employerId,
+        string.Join(',', Types.SelectedIds.Order()), string.Join(',', _responsibleIds.Order()));
+
+    private static bool Changed<T>(T? baseline, T? current) => !EqualityComparer<T?>.Default.Equals(baseline, current);
+
+    private static string Fingerprint(IndividualCardForSave? card) => card is null ? "" : string.Join('\u001f',
+        card.КодЛица, card.КодКарточки, card.Кличка, card.ФамилияРус, card.ИмяРус, card.ОтчествоРус,
+        card.ФамилияЛат, card.ИмяЛат, card.ОтчествоЛат, card.Пол, card.ДатаРождения, card.От, card.До,
+        card.КодТерритории, card.КодБизнесПроекта, card.КодОргПравФормы, card.ИНН, card.ОГРН, card.ОКПО,
+        card.ОКОНХ, card.ОКВЭД, card.КПП, card.КодЖД, card.АдресЮридический, card.АдресЮридическийЛат,
+        card.Примечание, card.Проверено);
+
+    private async Task OpenTypesAsync()
+    {
+        if (_opening || _disposed) return;
+        var address = Config["URI_theme_search"];
+        if (string.IsNullOrWhiteSpace(address)) { _error = "Не настроен адрес поиска типов лиц."; return; }
+        _opening = true;
+        var version = ++_selectionVersion;
+        try
+        {
+            address = QueryHelpers.AddQueryString(address, "selectedid", string.Join(',', Types.Current.Select(item => item.ThemeId).Distinct()));
+            address = QueryHelpers.AddQueryString(address, "returnFormat", "items");
+            await AdvancedSearch.OpenRecoverableAsync(address, true, Guid.NewGuid().ToString("N"),
+                token => Task.FromResult(!_disposed && version == _selectionVersion), (_, _) => Task.CompletedTask,
+                async (value, token) =>
+                {
+                    if (value.ValueKind != JsonValueKind.Array || version != _selectionVersion) return ClaySelectReturnDecision.Stale;
+                    var choices = PersonDialogResult.ParseSelection(value.GetRawText());
+                    if (value.GetArrayLength() > 0 && choices.Count == 0) return ClaySelectReturnDecision.Rejected;
+                    return await Types.ReplaceFromExtendedAsync(choices.Select(choice => choice.Id), token)
+                        ? ClaySelectReturnDecision.Accepted : ClaySelectReturnDecision.Rejected;
+                }, _lifetime.Token);
+        }
+        finally { _opening = false; }
+    }
+
+    private async Task OpenResponsibleAsync()
+    {
+        if (_opening || _disposed) return;
+        var address = Config["URI_user_search"];
+        if (string.IsNullOrWhiteSpace(address)) { _error = "Не настроен адрес поиска сотрудников."; return; }
+        _opening = true;
+        var version = ++_selectionVersion;
+        try
+        {
+            address = QueryHelpers.AddQueryString(address, "selectedid", string.Join(',', _responsibleIds));
+            address = QueryHelpers.AddQueryString(address, "returnFormat", "items");
+            await AdvancedSearch.OpenRecoverableAsync(address, true, Guid.NewGuid().ToString("N"),
+                token => Task.FromResult(!_disposed && version == _selectionVersion), (_, _) => Task.CompletedTask,
+                (value, token) =>
+                {
+                    if (value.ValueKind != JsonValueKind.Array || version != _selectionVersion) return Task.FromResult(ClaySelectReturnDecision.Stale);
+                    var choices = PersonDialogResult.ParseSelection(value.GetRawText());
+                    if (value.GetArrayLength() > 0 && choices.Count == 0) return Task.FromResult(ClaySelectReturnDecision.Rejected);
+                    foreach (var choice in choices) if (choice.Label.Length > 0) _responsibleNames[choice.Id] = choice.Label;
+                    _responsibleIds = choices.Select(choice => choice.Id).ToArray();
+                    return Task.FromResult(ClaySelectReturnDecision.Accepted);
+                }, _lifetime.Token);
+        }
+        finally { _opening = false; }
+    }
+
+    private void RemoveResponsible(int id) => _responsibleIds = _responsibleIds.Where(item => item != id).ToArray();
+    private string ResponsibleName(int id) => _responsibleNames.GetValueOrDefault(id) ?? $"#{id}";
+
+    private async Task CancelAsync()
+    {
+        if (_busy || _cancelPending || _disposed) return;
+        var choice = Modified ? await CancelChoiceAsync(true) : ClayEditorCancelChoice.CloseWithoutSaving;
+        if (choice == ClayEditorCancelChoice.Continue) return;
+        if (choice == ClayEditorCancelChoice.ResetAndStay)
+        {
+            await LoadAsync();
+            return;
+        }
+        await CloseWithoutSavingAsync();
+    }
+
+    private async Task<ClayEditorCancelChoice> CancelChoiceAsync(bool allowReset)
+    {
+        if (_cancelPending) return ClayEditorCancelChoice.Continue;
+        _cancelPending = true;
+        try
+        {
+            var dialog = await Dialogs.ShowExAsync<ClayEditorCancelDialog>("Несохранённые изменения",
+                new DialogParameters { [nameof(ClayEditorCancelDialog.AllowReset)] = allowReset },
+                new DialogOptionsEx { DragMode = MudDialogDragMode.Simple, BackdropClick = false });
+            return await dialog.Result is { Canceled: false, Data: ClayEditorCancelChoice choice }
+                ? choice : ClayEditorCancelChoice.Continue;
+        }
+        finally { _cancelPending = false; }
+    }
+
+    private async Task CloseWithoutSavingAsync()
+    {
+        var sent = _dialog?.Return == PersonReturnMode.Clay;
+        try
+        {
+            if (sent) await JS.InvokeVoidAsync("claySelectAdvancedSearch.close", _lifetime.Token);
+            else sent = await ClayDialogResult.ReturnAsync(JS, Navigation, Config, 0, false);
+        }
+        catch (Exception error) when (error is JSException or JSDisconnectedException or InvalidOperationException)
+        {
+            sent = false;
+        }
+        if (sent) _completed = true;
+        else _error = "Не удалось закрыть форму. Повторите отмену.";
+    }
+
+    private async Task BeforeNavigationAsync(LocationChangingContext context)
+    {
+        if (_completed || !Modified) return;
+        if (_busy || await CancelChoiceAsync(false) != ClayEditorCancelChoice.CloseWithoutSaving)
+            context.PreventNavigation();
+    }
+
+    /// <inheritdoc />
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        _pending?.Cancel();
+        _pending?.Dispose();
+        _savePending?.Cancel();
+        _savePending?.Dispose();
+        _lifetime.Cancel();
+        _lifetime.Dispose();
+        _employerSource?.Dispose();
+    }
+}

@@ -1,9 +1,11 @@
 @page "/Card"
 @page "/Card.aspx"
 @page "/Card/Index"
+@implements IDisposable
 @using Clayzor.Lib.DALC
 @using Clayzor.Lib.Entities.Persons
 @using Clayzor.Lib.Web.Controls.Services
+@using Microsoft.AspNetCore.WebUtilities
 @using Microsoft.Data.SqlClient
 @inject NavigationManager Navigation
 @inject IJSRuntime JS
@@ -23,10 +25,12 @@
         {
             <MudAlert Severity="Severity.Warning" ShowCloseIcon="true" CloseIconClicked="@(() => _error = null)">@_error</MudAlert>
         }
-        <div class="d-flex flex-wrap gap-3">
-            <ClayDatePicker Value="_from" ValueChanged="value => _from = value" Options="_fromOptions" />
-            <ClayDatePicker Value="_to" ValueChanged="value => _to = value" Options="_toOptions" />
-        </div>
+        <MudForm @ref="_validationForm">
+            <div class="d-flex flex-wrap gap-3">
+                <ClayDatePicker Value="_from" ValueChanged="value => _from = value" Options="_fromOptions" />
+                <ClayDatePicker Value="_to" ValueChanged="value => _to = value" Options="_toOptions" />
+            </div>
+        </MudForm>
         <MudText Typo="Typo.body2" Class="mud-text-secondary mt-3">Дата «По» на экране включительна. Пустые даты означают открытые границы.</MudText>
     </ChildContent>
 </ClayEntityForm>
@@ -42,6 +46,9 @@
     private string? _clientSource;
     private string? _error;
     private bool _busy;
+    private MudForm _validationForm = null!;
+    private CancellationTokenSource? _pending;
+    private int _version;
 
     [SupplyParameterFromQuery(Name = "idclient")] private string? ClientId { get; set; }
 
@@ -50,6 +57,13 @@
     {
         if (_clientSource == ClientId) return;
         _clientSource = ClientId;
+        _version++;
+        _pending?.Cancel();
+        _pending?.Dispose();
+        _pending = null;
+        _busy = false;
+        _from = null;
+        _to = null;
         if (string.IsNullOrWhiteSpace(ClientId))
         {
             _personId = 0;
@@ -70,41 +84,82 @@
     private async Task AcceptAsync()
     {
         if (_busy || _personId <= 0) return;
-        if (_from.HasValue && _to.HasValue && _from.Value.Date >= _to.Value.Date)
+        await _validationForm.ValidateAsync();
+        if (!_validationForm.IsValid)
         {
-            _error = "Дата начала должна быть меньше даты окончания.";
+            _error = "Исправьте ошибки в датах перед продолжением.";
             return;
         }
+        if (_from.HasValue && _to.HasValue && _from.Value.Date > _to.Value.Date)
+        {
+            _error = "Дата начала не может быть больше даты окончания.";
+            return;
+        }
+        var version = _version;
+        var personId = _personId;
+        var from = _from;
+        var to = _to;
+        _pending = new CancellationTokenSource();
+        var token = _pending.Token;
         _busy = true;
         _error = null;
         try
         {
-            var row = await PersonCardPeriodData.CheckAsync(Persons, _personId, _from, _to);
-            var choice = PersonCardPeriodData.ToChoice(row);
+            var row = await PersonCardPeriodData.CheckAsync(Persons, personId, from, to, token);
+            if (version != _version || token.IsCancellationRequested) return;
+            var choice = PersonCardPeriodData.ToChoice(row, to);
             if (choice is null)
             {
                 _error = "Свободный период отсутствует или лицо недоступно.";
                 return;
             }
             var value = new { PersonID = choice.PersonId, From = choice.From, To = choice.To };
-            if (!await ClayDialogResult.ReturnAsync(JS, Navigation, Config, value, false))
+            var requestId = QueryHelpers.ParseQuery(new Uri(Navigation.Uri).Query).GetValueOrDefault("requestId").ToString();
+            var sent = requestId.Length > 0
+                ? await JS.InvokeAsync<bool>("claySelectAdvancedSearch.returnValue", token, requestId, value)
+                : await ClayDialogResult.ReturnAsync(JS, Navigation, Config, value, false);
+            if (!sent)
                 _error = "Не удалось вернуть выбранный период. Повторите возврат без повторной записи.";
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested || version != _version)
+        {
         }
         catch (SqlException)
         {
-            _error = "Не удалось проверить период. Подробности ошибки приведены выше.";
+            if (version == _version)
+                _error = "Не удалось проверить период. Подробности ошибки приведены выше.";
         }
         finally
         {
-            _busy = false;
+            if (version == _version)
+            {
+                _busy = false;
+                _pending?.Dispose();
+                _pending = null;
+            }
         }
     }
 
     private async Task CancelAsync()
     {
+        var requestId = QueryHelpers.ParseQuery(new Uri(Navigation.Uri).Query).GetValueOrDefault("requestId").ToString();
+        if (requestId.Length > 0)
+        {
+            await JS.InvokeVoidAsync("claySelectAdvancedSearch.close");
+            return;
+        }
         if (!await ClayDialogResult.ReturnAsync(JS, Navigation, Config, 0, false))
             _error = "Не удалось закрыть диалог.";
     }
 
     [Inject(Key = "DS_person")] private DbManager Persons { get; set; } = null!;
+
+    /// <summary>Отменяет незавершённое чтение при закрытии формы.</summary>
+    public void Dispose()
+    {
+        _version++;
+        _pending?.Cancel();
+        _pending?.Dispose();
+        _pending = null;
+    }
 }

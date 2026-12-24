@@ -57,6 +57,7 @@ builder.Services.AddSingleton<ClayDialogRegistry>();
 builder.Services.AddScoped<PersonDialogCoordinator>();
 builder.Services.AddScoped<Clayzor.Lib.Entities.Persons.PersonEditorSession>();
 builder.Services.AddScoped<PersonSelectionSession>();
+builder.Services.AddScoped<PersonTypeSelectionSession>();
 builder.Services.AddScoped<PersonSaveOperationSession>();
 var draftSettings = builder.Configuration.BindClayDraftSettings();
 builder.Services.AddSingleton(draftSettings);

@@ -2,10 +2,12 @@
 @page "/Search"
 @page "/Search.aspx"
 @using System.Globalization
+@using System.Text.Json
 @using Clayzor.Lib.DALC
 @using Clayzor.Lib.Entities.Inventory
 @using Clayzor.Lib.Entities.Persons
 @using Clayzor.Lib.Web.Controls.Services
+@using Clayzor.Lib.Web.Controls.Components.Select
 @using Clayzor.Lib.Web.Controls.Components.Tree
 @using Microsoft.AspNetCore.WebUtilities
 @using Microsoft.Data.SqlClient
@@ -17,6 +19,7 @@
 @inject IJSRuntime JS
 @inject ISnackbar Snackbar
 @inject ClayFormWindowService Windows
+@inject ClaySelectAdvancedSearchService AdvancedSearch
 @inject DbManager Db
 
 <ClaySearchPage Title="Поиск по справочнику лиц" HideTitle="true">
@@ -27,7 +30,7 @@
                         Disabled="@(!_ready || _returning)" />
         }
         <ClayToolbarButton Options="CreateJuridicalOptions" OnClick="CreateJuridical" />
-        <ClayToolbarButton Options="CreateNaturalOptions" OnClick="CreateNatural" />
+        <ClayToolbarButton Options="CreateNaturalOptions" Disabled="@(_openingNatural || _search.Loading)" OnClick="CreateNatural" />
     </Commands>
     <ChildContent>
         @if (_initialLoading)
@@ -132,6 +135,7 @@
     private CancellationTokenSource? _pending;
     private CancellationTokenSource? _returnPending;
     private CancellationTokenSource? _pageSizePending;
+    private CancellationTokenSource? _createPending;
     private readonly SemaphoreSlim _pageSizeSaveGate = new(1, 1);
     private int _pageSizeSaveVersion;
     private int _gridRevision;
@@ -157,6 +161,8 @@
     private bool _initialLoading = true;
     private bool _ready;
     private bool _returning;
+    private bool _openingNatural;
+    private int _createVersion;
     private int _returnOperationVersion;
     private bool _disposed;
     private string? _message;
@@ -196,6 +202,11 @@
         _pageSizePending?.Cancel();
         _pageSizePending?.Dispose();
         _pageSizePending = null;
+        _createPending?.Cancel();
+        _createPending?.Dispose();
+        _createPending = null;
+        _openingNatural = false;
+        _createVersion++;
         _pageSizeSaveVersion++;
         _loadVersion++;
         _loadedAddress = address;
@@ -524,7 +535,73 @@
 
     private void CreateJuridical() => Snackbar.Add("Создание юридического лица будет подключено на этапе P26.", Severity.Info);
 
-    private void CreateNatural() => Snackbar.Add("Создание физического лица будет подключено на этапе P24.", Severity.Info);
+    private async Task CreateNatural()
+    {
+        if (!_ready || _openingNatural || _returning || _disposed || _entry is null) return;
+        _openingNatural = true;
+        var createVersion = ++_createVersion;
+        var entry = _entry;
+        var requestId = _requestId;
+        var address = Navigation.ToAbsoluteUri("Natural.aspx").AbsoluteUri;
+        if (!string.IsNullOrWhiteSpace(_search.Query.Search))
+            address = QueryHelpers.AddQueryString(address, "text", _search.Query.Search);
+        var pending = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+        _createPending = pending;
+        try
+        {
+            if (entry.Return == PersonReturnMode.Clay)
+            {
+                await AdvancedSearch.OpenRecoverableAsync(address, false, Guid.NewGuid().ToString("N"),
+                    token => Task.FromResult(!_disposed && ReferenceEquals(entry, _entry) && requestId == _requestId),
+                    (_, _) => Task.CompletedTask,
+                    (value, token) => ReturnCreatedAsync(value, entry, requestId, token), pending.Token);
+            }
+            else
+            {
+                if (entry.Return != PersonReturnMode.Browse)
+                {
+                    address = QueryHelpers.AddQueryString(address, "return", "1");
+                    if (entry.Control.Length > 0) address = QueryHelpers.AddQueryString(address, "control", entry.Control);
+                    if (!string.IsNullOrWhiteSpace(entry.CallbackKey))
+                        address = QueryHelpers.AddQueryString(address, "callbackKey", entry.CallbackKey);
+                    if (!string.IsNullOrWhiteSpace(entry.CallbackUrl))
+                        address = QueryHelpers.AddQueryString(address, "callbackUrl", entry.CallbackUrl);
+                    if (entry.SectionId.HasValue)
+                        address = QueryHelpers.AddQueryString(address, "sectionId", entry.SectionId.Value.ToString());
+                }
+                if (!await Windows.OpenAsync(address, "persons-natural-new", pending.Token))
+                    Snackbar.Add("Не удалось открыть создание физического лица.", Severity.Error);
+            }
+        }
+        catch (OperationCanceledException) when (_disposed || pending.IsCancellationRequested) { }
+        catch (Exception error) when (error is JSException or JSDisconnectedException or InvalidOperationException or ArgumentException)
+        {
+            if (!_disposed) Snackbar.Add("Не удалось открыть создание физического лица.", Severity.Error);
+        }
+        finally
+        {
+            if (createVersion == _createVersion) _openingNatural = false;
+            if (ReferenceEquals(_createPending, pending)) _createPending = null;
+            pending.Dispose();
+        }
+    }
+
+    private async Task<ClaySelectReturnDecision> ReturnCreatedAsync(JsonElement value, PersonDialogEntry entry,
+        string? requestId, CancellationToken token)
+    {
+        if (_disposed || token.IsCancellationRequested || !ReferenceEquals(entry, _entry) || requestId != _requestId)
+            return ClaySelectReturnDecision.Stale;
+        var choices = PersonDialogResult.ParseSelection(value.GetRawText());
+        if (choices.Count != 1) return ClaySelectReturnDecision.Rejected;
+        var choice = choices[0];
+        object result = entry.ReturnFormat == "items"
+            ? new[] { new { value = choice.Id, label = choice.Label, sectionId = entry.SectionId } }
+            : choice.Id;
+        var sent = await JS.InvokeAsync<bool>("claySelectAdvancedSearch.returnValue", token, requestId, result);
+        if (sent) return ClaySelectReturnDecision.Accepted;
+        Snackbar.Add("Лицо создано, но результат не передан. Повторите только возврат.", Severity.Error);
+        return ClaySelectReturnDecision.Rejected;
+    }
 
     private async Task CancelAsync()
     {
@@ -551,6 +628,8 @@
         _pending?.Cancel();
         _returnPending?.Cancel();
         _pageSizePending?.Cancel();
+        _createPending?.Cancel();
+        _createVersion++;
         _pageSizeSaveVersion++;
         _search.Dispose();
         _lifetime.Cancel();

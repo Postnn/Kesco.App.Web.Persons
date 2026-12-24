@@ -1084,8 +1084,38 @@ else
             return;
         }
         var address = QueryHelpers.AddQueryString(link.Address!, "return", "1");
-        address = QueryHelpers.AddQueryString(address, "returnFormat", "items");
-        await OpenAsync(address, (value, token) => ApplyChangeAsync(value, token));
+        if (IsCardAddress(address))
+            await OpenAsync(address, (value, token) => ApplyCardPeriodAsync(value, token, item.Id));
+        else
+        {
+            address = QueryHelpers.AddQueryString(address, "returnFormat", "items");
+            await OpenAsync(address, (value, token) => ApplyChangeAsync(value, token));
+        }
+    }
+
+    private static bool IsCardAddress(string address) =>
+        Uri.TryCreate(address, UriKind.Absolute, out var uri) &&
+        (uri.AbsolutePath.EndsWith("/Card", StringComparison.OrdinalIgnoreCase) ||
+         uri.AbsolutePath.EndsWith("/Card.aspx", StringComparison.OrdinalIgnoreCase) ||
+         uri.AbsolutePath.EndsWith("/Card/Index", StringComparison.OrdinalIgnoreCase));
+
+    private async Task<ClaySelectReturnDecision> ApplyCardPeriodAsync(JsonElement value, CancellationToken token, int sectionId)
+    {
+        if (_disposed || token.IsCancellationRequested) return ClaySelectReturnDecision.Stale;
+        var choice = PersonDialogResult.ParsePeriod(value.GetRawText());
+        if (choice is null || choice.PersonId != PersonId) return ClaySelectReturnDecision.Rejected;
+        var address = Navigation.ToAbsoluteUri("Natural.aspx").AbsoluteUri;
+        address = QueryHelpers.AddQueryString(address, "personID", choice.PersonId.ToString());
+        address = QueryHelpers.AddQueryString(address, "act", "1");
+        address = QueryHelpers.AddQueryString(address, "sectionId", sectionId.ToString());
+        if (Clid > 0) address = QueryHelpers.AddQueryString(address, "clid", Clid.ToString());
+        if (choice.From.HasValue)
+            address = QueryHelpers.AddQueryString(address, "from", choice.From.Value.ToString("yyyy-MM-dd"));
+        if (choice.To.HasValue)
+            address = QueryHelpers.AddQueryString(address, "to", choice.To.Value.ToString("yyyy-MM-dd"));
+        return await OpenAsync(address, ApplyChangeAsync)
+            ? ClaySelectReturnDecision.Accepted
+            : ClaySelectReturnDecision.Rejected;
     }
 
     private async Task<bool> RefreshCurrentUserAsync(CancellationToken token = default)
@@ -1098,17 +1128,18 @@ else
         return true;
     }
 
-    private async Task OpenAsync(string address, Func<JsonElement, CancellationToken, Task<ClaySelectReturnDecision>> apply)
+    private async Task<bool> OpenAsync(string address, Func<JsonElement, CancellationToken, Task<ClaySelectReturnDecision>> apply)
     {
         address = Navigation.ToAbsoluteUri(address).AbsoluteUri;
         try
         {
-            await AdvancedSearch.OpenRecoverableAsync(address, false, Guid.NewGuid().ToString("N"),
+            return await AdvancedSearch.OpenRecoverableAsync(address, false, Guid.NewGuid().ToString("N"),
                 token => Task.FromResult(!_disposed), (_, _) => Task.CompletedTask, apply, _lifetime.Token);
         }
         catch (Exception error) when (error is JSException or InvalidOperationException or ArgumentException)
         {
             if (!_disposed) Snackbar.Add("Не удалось открыть форму. Проверьте её настройки.", Severity.Error);
+            return false;
         }
     }
 
