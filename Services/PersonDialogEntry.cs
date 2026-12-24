@@ -22,10 +22,12 @@ public enum PersonReturnMode
 public sealed record PersonDialogEntry(int Clid, string Control, PersonReturnMode Return,
     string? CallbackKey, string? CallbackUrl, int? SectionId, string Title, int[] SelectedIds, string? ReturnFormat = null)
 {
+    private string? StaticDeliveryError { get; init; }
+
     /// <summary>Причина, по которой выбор нельзя доставить вызывающей форме.</summary>
-    public string? DeliveryError => Return is PersonReturnMode.Browse or PersonReturnMode.Clay ? null :
+    public string? DeliveryError => StaticDeliveryError ?? (Return is PersonReturnMode.Browse or PersonReturnMode.Clay ? null :
         string.IsNullOrWhiteSpace(CallbackUrl) && string.IsNullOrWhiteSpace(CallbackKey)
-            ? "Для этого вызова не задан канал передачи результата." : null;
+            ? "Для этого вызова не задан канал передачи результата." : null);
 
     /// <summary>Разрешён ли возврат значения без подмены его простым закрытием.</summary>
     public bool CanDeliver => Return != PersonReturnMode.Browse && DeliveryError is null;
@@ -81,8 +83,27 @@ public sealed record PersonDialogEntry(int Clid, string Control, PersonReturnMod
                 !ClayReturnOrigins.Allows(address, origin, ClayReturnOrigins.For(config, "Persons")))
                 throw new FormatException("Не подтверждён адрес вызывающего окна.");
         }
-        return new(clid, control, result, Read("callbackKey"), Read("callbackUrl"), section, Read("title") ?? "", ids, returnFormat);
+        var callbackKey = Read("callbackKey");
+        var callbackUrl = Read("callbackUrl");
+        var entry = new PersonDialogEntry(clid, control, result, callbackKey, callbackUrl, section,
+            Read("title") ?? "", ids, returnFormat);
+        return entry with { StaticDeliveryError = ValidateCallback(address, config, result, callbackUrl) };
     }
+
+    private static string? ValidateCallback(Uri address, IConfiguration config, PersonReturnMode mode, string? callback)
+    {
+        if (mode is PersonReturnMode.Browse or PersonReturnMode.Clay || string.IsNullOrWhiteSpace(callback)) return null;
+        if (!Uri.TryCreate(address, callback, out var target) || target.Scheme is not ("http" or "https") ||
+            target.UserInfo.Length > 0 || target.Fragment.Length > 0 ||
+            !target.AbsolutePath.EndsWith("/DialogResult.ashx", StringComparison.OrdinalIgnoreCase) || !Trusted(address, target, config))
+            return "Некорректный адрес callbackUrl для передачи результата.";
+        return null;
+    }
+
+    private static bool Trusted(Uri site, Uri target, IConfiguration config) =>
+        site.GetLeftPart(UriPartial.Authority).Equals(target.GetLeftPart(UriPartial.Authority), StringComparison.OrdinalIgnoreCase) ||
+        config.GetSection("ClayDialog:TrustedOrigins").GetChildren().Any(item =>
+            string.Equals(item.Value?.TrimEnd('/'), target.GetLeftPart(UriPartial.Authority), StringComparison.OrdinalIgnoreCase));
 
     /// <summary>Принимает Start только для локального Search и отклоняет внешний callback.</summary>
     public static string? Start(Uri current, string? clientContext)

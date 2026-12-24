@@ -49,11 +49,13 @@ public sealed class PersonTypeSelectionSession : IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         var version = ++_version;
+        var originalIds = SelectedIds.ToArray();
+        var current = await _lookup.ByIdsAsync(originalIds.Select(id => new PersonTypeKey(id)), token);
         var themes = themeIds.Distinct().ToArray();
         var available = await _lookup.ByThemesAsync(themes.Select(id => new ThemeKey(id)), token);
         if (!Live(version)) return false;
         var plan = PersonTypeSelection.FromExtended(themes, available);
-        return Apply(plan, version, []);
+        return Apply(plan, version, originalIds.Except(current.Select(row => row.Id)).ToArray());
     }
 
     /// <summary>Добавляет тему либо открывает уточнение без изменения текущего набора.</summary>

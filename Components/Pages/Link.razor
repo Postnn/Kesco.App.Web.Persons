@@ -112,12 +112,15 @@
     private bool _cancelPending;
     private bool _completed;
     private bool _disposed;
+    private bool _deliveryPending;
+    private LinkSavedResult? _savedResult;
     private int _version;
     private int _focusVersion;
 
     [Inject(Key = "DS_person")] private DbManager Persons { get; set; } = null!;
     [Inject(Key = "DS_user")] private DbManager Users { get; set; } = null!;
 
+    private sealed record LinkSavedResult(int Id, string Label);
     private PersonLinkTypeOption? CurrentType => _types.SingleOrDefault(item => (int)item.Id == _typeId);
     private bool FixedParent => _request?.FixedParent == true;
     private int FixedPersonId => _request?.Id > 0 ? _baseline!.ChildId : FixedParent ? _request!.ParentId!.Value : _request!.ChildId!.Value;
@@ -137,6 +140,8 @@
         _loaded = false;
         _busy = true;
         _completed = false;
+        _savedResult = null;
+        _deliveryPending = false;
         _error = null;
         CurrentUser = null;
         DisposeSources();
@@ -287,6 +292,11 @@
 
     private async Task SaveAsync()
     {
+        if (_savedResult is { } saved)
+        {
+            await ReturnSavedAsync(saved);
+            return;
+        }
         if (_busy || !_ready || _request is null || _original is null && _request.Id > 0 || _disposed) return;
         if (_typeId is null || _parentId <= 0 || _childId <= 0)
         {
@@ -312,7 +322,10 @@
                 _parentId, _childId, _from, _to, _description, _parameter, FixedPersonId, FixedParent, _original);
             var result = await PersonLinkData.SaveAsync(Persons, Users, login, request, _lifetime.Token);
             if (result.Status is PersonLinkWriteStatus.Saved or PersonLinkWriteStatus.NoChanges)
-                await ReturnSavedAsync(result.LinkId);
+            {
+                _savedResult = new(result.LinkId, $"{_parentItem?.Name} / {_childItem?.Name}");
+                await ReturnSavedAsync(_savedResult);
+            }
             else
                 _error = WriteError(result.Status);
         }
@@ -328,6 +341,11 @@
 
     private async Task DeleteAsync()
     {
+        if (_savedResult is { } saved)
+        {
+            await ReturnSavedAsync(saved);
+            return;
+        }
         if (_busy || !_ready || _request?.Id <= 0 || _original is null || _disposed) return;
         _busy = true;
         _error = null;
@@ -346,7 +364,11 @@
             var login = (await Auth.GetAuthenticationStateAsync()).User.Identity?.Name;
             var result = await PersonLinkData.DeleteAsync(Persons, Users, login,
                 new(_request.Id, _original, FixedPersonId, FixedParent), _lifetime.Token);
-            if (result.Status == PersonLinkWriteStatus.Deleted) await ReturnSavedAsync(result.LinkId);
+            if (result.Status == PersonLinkWriteStatus.Deleted)
+            {
+                _savedResult = new(result.LinkId, $"{_parentItem?.Name} / {_childItem?.Name}");
+                await ReturnSavedAsync(_savedResult);
+            }
             else _error = WriteError(result.Status);
         }
         catch (SqlException)
@@ -359,40 +381,53 @@
         }
     }
 
-    private async Task ReturnSavedAsync(int id)
+    private async Task ReturnSavedAsync(LinkSavedResult saved)
     {
-        if (id <= 0 || _dialog is null)
+        if (_deliveryPending) return;
+        _deliveryPending = true;
+        try
         {
-            _error = "Связь записана, но её постоянный код не подтверждён.";
-            return;
+            if (saved.Id <= 0 || _dialog is null)
+            {
+                _error = "Связь записана, но её постоянный код не подтверждён.";
+                return;
+            }
+            if (_dialog.Return == PersonReturnMode.Browse)
+            {
+                _completed = true;
+                Navigation.NavigateTo(QueryHelpers.AddQueryString(Navigation.ToAbsoluteUri("Link.aspx").AbsoluteUri, "id", saved.Id.ToString()));
+                return;
+            }
+            var choice = new PersonChoice(saved.Id, saved.Label);
+            var sent = _dialog.Return switch
+            {
+                PersonReturnMode.Clay => await JS.InvokeAsync<bool>("claySelectAdvancedSearch.returnValue", _lifetime.Token,
+                    _requestId, new[] { new { value = saved.Id, label = saved.Label } }),
+                PersonReturnMode.Mvc => await ClayDialogResult.ReturnAsync(JS, Navigation, Config,
+                    new[] { new { value = saved.Id.ToString(), label = saved.Label } }, false),
+                _ => await ClayDialogResult.ReturnAsync(JS, Navigation, Config, PersonDialogResult.LegacyText(choice), false)
+            };
+            if (sent) _completed = true;
+            else _error = "Изменение записано, но результат не передан. Повторите возврат: повторная запись не будет выполнена.";
         }
-        if (_dialog.Return == PersonReturnMode.Browse)
+        catch (Exception error) when (error is JSException or JSDisconnectedException or InvalidOperationException)
         {
-            _completed = true;
-            Navigation.NavigateTo(QueryHelpers.AddQueryString(Navigation.ToAbsoluteUri("Link.aspx").AbsoluteUri, "id", id.ToString()));
-            return;
+            _error = "Изменение записано, но результат не передан. Повторите возврат: повторная запись не будет выполнена.";
         }
-        var label = $"{_parentItem?.Name} / {_childItem?.Name}";
-        var choice = new PersonChoice(id, label);
-        var sent = _dialog.Return switch
+        finally
         {
-            PersonReturnMode.Clay => await JS.InvokeAsync<bool>("claySelectAdvancedSearch.returnValue", _lifetime.Token,
-                _requestId, new[] { new { value = id, label } }),
-            PersonReturnMode.Mvc => await ClayDialogResult.ReturnAsync(JS, Navigation, Config,
-                new[] { new { value = id.ToString(), label } }, false),
-            _ => await ClayDialogResult.ReturnAsync(JS, Navigation, Config, PersonDialogResult.LegacyText(choice), false)
-        };
-        if (sent) _completed = true;
-        else _error = "Изменение записано, но результат не передан. Повторите возврат: повторная запись не будет выполнена.";
+            _deliveryPending = false;
+        }
     }
 
     private async Task CancelAsync()
     {
-        if (_busy || _cancelPending || _disposed) return;
+        if (_busy || _deliveryPending || _cancelPending || _disposed) return;
         var choice = Modified ? await CancelChoiceAsync(true) : ClayEditorCancelChoice.CloseWithoutSaving;
         if (choice == ClayEditorCancelChoice.Continue) return;
         if (choice == ClayEditorCancelChoice.ResetAndStay)
         {
+            _savedResult = null;
             if (_request?.Id == 0 && _baseline is not null)
             {
                 ApplySnapshot(_baseline);

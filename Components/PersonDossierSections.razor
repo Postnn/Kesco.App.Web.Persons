@@ -179,9 +179,12 @@ else
                         }
                         else if (definition.ViewName is "Links" or "LinksEmpls")
                         {
-                            IEnumerable<PersonDossierContextRow> linkedRows = definition.ViewName == "LinksEmpls"
-                                ? state.Data.Rows.OrderBy(row => DisplayText(row.LinkText) + DisplayText(row.Field), StringComparer.OrdinalIgnoreCase)
-                                : state.Data.Rows;
+                            var splitLinkedTabs = definition.ViewName == "LinksEmpls" && _states.Count(item =>
+                                item.Data.Definition.ViewName == "LinksEmpls" && item.Data.Definition.Id is 11 or 12) > 1;
+                            IEnumerable<PersonDossierContextRow> linkedRows = state.Data.Rows
+                                .Where(row => !splitLinkedTabs || row.TabId == definition.Id);
+                            if (definition.ViewName == "LinksEmpls")
+                                linkedRows = linkedRows.OrderBy(row => DisplayText(row.LinkText) + DisplayText(row.Field), StringComparer.OrdinalIgnoreCase);
                             @foreach (var row in linkedRows)
                             {
                                 <div>
@@ -412,6 +415,7 @@ else
     private bool _savingActual;
     private long _responsibleVersion;
     private long _cardOperationVersion;
+    private long _editorOperationVersion;
     private NaturalOpen? _naturalOpen;
     private PersonAccessSnapshot? _access;
     private bool _readSucceeded;
@@ -454,6 +458,7 @@ else
         CancelRefreshes();
         _version++;
         _cardOperationVersion++;
+        _editorOperationVersion++;
         _states.Clear();
         _items = [];
         _message = null;
@@ -613,6 +618,7 @@ else
         _pending?.Cancel();
         CancelRefreshes();
         _version++;
+        _editorOperationVersion++;
         var version = _version;
         _states.Clear();
         _items = [];
@@ -821,7 +827,9 @@ else
         if (HideOldVersion) address = QueryHelpers.AddQueryString(address, "hideOldVer", "true");
         address = QueryHelpers.AddQueryString(address, "return", "1");
         address = QueryHelpers.AddQueryString(address, "returnFormat", "items");
-        await OpenAsync(address, (value, token) => ApplyEditResultAsync(row.Id, value, token));
+        var operation = ++_editorOperationVersion;
+        await OpenAsync(address, (value, token) => operation != _editorOperationVersion
+            ? Task.FromResult(ClaySelectReturnDecision.Stale) : ApplyEditResultAsync(row.Id, value, token));
     }
 
     private async Task<ClaySelectReturnDecision> ApplyEditResultAsync(int expectedId, JsonElement value,
@@ -857,7 +865,9 @@ else
         if (HideOldVersion) address = QueryHelpers.AddQueryString(address, "hideOldVer", "true");
         address = QueryHelpers.AddQueryString(address, "return", "1");
         address = QueryHelpers.AddQueryString(address, "returnFormat", "items");
-        await OpenAsync(address, (value, token) => ApplySectionChangeAsync(definition.Id, value, token));
+        var operation = ++_editorOperationVersion;
+        await OpenAsync(address, (value, token) => operation != _editorOperationVersion
+            ? Task.FromResult(ClaySelectReturnDecision.Stale) : ApplySectionChangeAsync(definition.Id, value, token));
     }
 
     private async Task<ClaySelectReturnDecision> ApplySectionChangeAsync(int sectionId, JsonElement value,
@@ -888,7 +898,8 @@ else
             parameters.Add(x => x.Message, $"Подтвердить актуальность контактов лица {PersonId}?");
             parameters.Add(x => x.ConfirmText, "Подтвердить");
             parameters.Add(x => x.CancelText, "Отмена");
-            var dialog = await Dialogs.ShowAsync<ConfirmDialog>("Актуальность контактов", parameters);
+            var dialog = await Dialogs.ShowExAsync<ConfirmDialog>("Актуальность контактов", parameters,
+                new DialogOptionsEx { DragMode = MudDialogDragMode.Simple, BackdropClick = false });
             if ((await dialog.Result).Canceled || _disposed) return;
             if (!await RefreshCurrentUserAsync()) return;
             if (await ContactActualData.ConfirmAsync(Persons, PersonId, CurrentUser.Id, _lifetime.Token))
@@ -1107,7 +1118,8 @@ else
         else
         {
             address = QueryHelpers.AddQueryString(address, "returnFormat", "items");
-            await OpenAsync(address, (value, token) => ApplyChangeAsync(value, token));
+            await OpenAsync(address, (value, token) => IsNaturalAddress(address)
+                ? ApplyNaturalChangeResultAsync(value, token) : ApplyChangeAsync(value, token));
         }
     }
 
@@ -1116,6 +1128,12 @@ else
         (uri.AbsolutePath.EndsWith("/Card", StringComparison.OrdinalIgnoreCase) ||
          uri.AbsolutePath.EndsWith("/Card.aspx", StringComparison.OrdinalIgnoreCase) ||
          uri.AbsolutePath.EndsWith("/Card/Index", StringComparison.OrdinalIgnoreCase));
+
+    private static bool IsNaturalAddress(string address) =>
+        Uri.TryCreate(address, UriKind.Absolute, out var uri) &&
+        (uri.AbsolutePath.EndsWith("/Natural", StringComparison.OrdinalIgnoreCase) ||
+         uri.AbsolutePath.EndsWith("/Natural.aspx", StringComparison.OrdinalIgnoreCase) ||
+         uri.AbsolutePath.EndsWith("/Natural/Index", StringComparison.OrdinalIgnoreCase));
 
     private async Task<ClaySelectReturnDecision> ApplyCardPeriodAsync(JsonElement value, CancellationToken token,
         int sectionId, long operation)
@@ -1131,6 +1149,10 @@ else
                 return pending.Operation == operation && pending.PersonId == personId
                     ? ClaySelectReturnDecision.Accepted
                     : ClaySelectReturnDecision.Stale;
+            if (pending.PersonId != personId) return ClaySelectReturnDecision.Stale;
+            if (!pending.Failed && pending.Completion.Result && pending.Operation == operation)
+                return ClaySelectReturnDecision.Accepted;
+            choice = pending.Choice;
             _naturalOpen = null;
         }
         var address = Navigation.ToAbsoluteUri("Natural.aspx").AbsoluteUri;
@@ -1143,25 +1165,36 @@ else
             address = QueryHelpers.AddQueryString(address, "from", choice.From.Value.ToString("yyyy-MM-dd"));
         if (choice.To.HasValue)
             address = QueryHelpers.AddQueryString(address, "to", choice.To.Value.ToString("yyyy-MM-dd"));
-        var opened = new NaturalOpen(operation, personId);
+        var opened = new NaturalOpen(operation, personId, choice);
         _naturalOpen = opened;
         var completion = OpenAsync(address, (result, cancellation) =>
             ApplyNaturalChangeAsync(result, cancellation, operation, personId, sectionId));
         opened.Completion = completion;
         if (completion.IsCompleted)
         {
-            if (ReferenceEquals(_naturalOpen, opened)) _naturalOpen = null;
+            if (!completion.Result) opened.Failed = true;
+            else if (ReferenceEquals(_naturalOpen, opened)) _naturalOpen = null;
             return completion.Result ? ClaySelectReturnDecision.Accepted : ClaySelectReturnDecision.Rejected;
         }
-        _ = ObserveNaturalOpenAsync(opened, completion);
+        ObserveNaturalOpenAsync(opened, completion);
         await Task.CompletedTask;
         return ClaySelectReturnDecision.Accepted;
     }
 
-    private async Task ObserveNaturalOpenAsync(NaturalOpen opened, Task<bool> completion)
+    private void ObserveNaturalOpenAsync(NaturalOpen opened, Task<bool> completion)
     {
-        _ = await completion;
-        if (ReferenceEquals(_naturalOpen, opened)) _naturalOpen = null;
+        _ = completion.ContinueWith(task =>
+        {
+            if (!ReferenceEquals(_naturalOpen, opened)) return;
+            if (task.Result)
+            {
+                _naturalOpen = null;
+                return;
+            }
+            opened.Failed = true;
+            if (!_disposed && opened.Operation == _cardOperationVersion)
+                Snackbar.Add("Не удалось открыть или завершить карточку физического лица. Период сохранён для явного повтора.", Severity.Error);
+        }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
     }
 
     private async Task<ClaySelectReturnDecision> ApplyNaturalChangeAsync(JsonElement value, CancellationToken token,
@@ -1241,21 +1274,32 @@ else
         if (!_disposed) await InvokeAsync(StateHasChanged);
     }
 
-    private async Task<ClaySelectReturnDecision> ApplyChangeAsync(JsonElement value, CancellationToken token)
+    private Task<ClaySelectReturnDecision> ApplyNaturalChangeResultAsync(JsonElement value, CancellationToken token) =>
+        ApplyChangeCoreAsync(value, token, true);
+
+    private Task<ClaySelectReturnDecision> ApplyChangeAsync(JsonElement value, CancellationToken token) =>
+        ApplyChangeCoreAsync(value, token, false);
+
+    private async Task<ClaySelectReturnDecision> ApplyChangeCoreAsync(JsonElement value, CancellationToken token,
+        bool requireOwner)
     {
         if (_disposed || token.IsCancellationRequested) return ClaySelectReturnDecision.Stale;
-        if (PersonDialogResult.ParseSelection(value.GetRawText()).Count == 0) return ClaySelectReturnDecision.Rejected;
+        var choices = PersonDialogResult.ParseSelection(value.GetRawText());
+        if (choices.Count != 1 || choices[0].Id <= 0 || requireOwner && choices[0].Id != PersonId)
+            return ClaySelectReturnDecision.Rejected;
         await ReloadAsync();
         _showReload = _message is not null;
         if (_showReload && !_disposed) await InvokeAsync(StateHasChanged);
         return ClaySelectReturnDecision.Accepted;
     }
 
-    private sealed class NaturalOpen(long operation, int personId)
+    private sealed class NaturalOpen(long operation, int personId, PersonCardPeriodChoice choice)
     {
         public long Operation { get; } = operation;
         public int PersonId { get; } = personId;
+        public PersonCardPeriodChoice Choice { get; } = choice;
         public Task<bool>? Completion { get; set; }
+        public bool Failed { get; set; }
     }
 
     private sealed class SectionState(PersonDossierSectionData data)
