@@ -1152,7 +1152,6 @@ else
                 if (pending.PersonId != personId || pending.SectionId != sectionId) return ClaySelectReturnDecision.Stale;
                 if (pending.Completion is null || !pending.Completion.IsCompleted) return ClaySelectReturnDecision.Accepted;
                 if (!pending.Failed && pending.Completion.Result) return ClaySelectReturnDecision.Accepted;
-                choice = pending.Choice;
             }
             _naturalOpen = null;
         }
@@ -1166,7 +1165,7 @@ else
             address = QueryHelpers.AddQueryString(address, "from", choice.From.Value.ToString("yyyy-MM-dd"));
         if (choice.To.HasValue)
             address = QueryHelpers.AddQueryString(address, "to", choice.To.Value.ToString("yyyy-MM-dd"));
-        var opened = new NaturalOpen(operation, personId, sectionId, choice);
+        var opened = new NaturalOpen(operation, personId, sectionId);
         _naturalOpen = opened;
         var completion = OpenAsync(address, (result, cancellation) =>
             ApplyNaturalChangeAsync(result, cancellation, operation, personId, sectionId));
@@ -1294,12 +1293,11 @@ else
         return ClaySelectReturnDecision.Accepted;
     }
 
-    private sealed class NaturalOpen(long operation, int personId, int sectionId, PersonCardPeriodChoice choice)
+    private sealed class NaturalOpen(long operation, int personId, int sectionId)
     {
         public long Operation { get; } = operation;
         public int PersonId { get; } = personId;
         public int SectionId { get; } = sectionId;
-        public PersonCardPeriodChoice Choice { get; } = choice;
         public Task<bool>? Completion { get; set; }
         public bool Failed { get; set; }
     }

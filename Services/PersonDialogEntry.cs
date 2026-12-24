@@ -105,6 +105,8 @@ public sealed record PersonDialogEntry(int Clid, string Control, PersonReturnMod
             var targetQuery = QueryHelpers.ParseQuery(target.Query);
             if (effectiveControl.Length == 0) effectiveControl = targetQuery.GetValueOrDefault("control").ToString();
             if (effectiveKey.Length == 0) effectiveKey = targetQuery.GetValueOrDefault("callbackkey").ToString();
+            if (effectiveKey.Length == 0 && targetQuery.ContainsKey("callbackkey"))
+                return "Пустой callbackKey в параметрах callbackUrl.";
         }
         if (effectiveKey.Length > 0 && effectiveControl.Length == 0)
             return "Для callbackKey не задан control в параметрах callbackUrl.";
