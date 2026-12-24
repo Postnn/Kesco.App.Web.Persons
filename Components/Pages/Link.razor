@@ -112,6 +112,7 @@
     private bool _cancelPending;
     private bool _completed;
     private bool _disposed;
+    private bool _saveUncertain;
     private bool _deliveryPending;
     private LinkSavedResult? _savedResult;
     private int _version;
@@ -140,6 +141,7 @@
         _loaded = false;
         _busy = true;
         _completed = false;
+        _saveUncertain = false;
         _savedResult = null;
         _deliveryPending = false;
         _error = null;
@@ -297,7 +299,13 @@
             await ReturnSavedAsync(saved);
             return;
         }
-        if (_busy || !_ready || _request is null || _original is null && _request.Id > 0 || _disposed) return;
+        if (_saveUncertain || _busy || !_ready || _request is null || _dialog is null ||
+            _original is null && _request.Id > 0 || _disposed) return;
+        if (_dialog.Return != PersonReturnMode.Browse && !_dialog.CanDeliver)
+        {
+            _error = _dialog.DeliveryError;
+            return;
+        }
         if (_typeId is null || _parentId <= 0 || _childId <= 0)
         {
             _error = "Укажите тип связи и обе стороны.";
@@ -329,6 +337,11 @@
             else
                 _error = WriteError(result.Status);
         }
+        catch (PersonSaveUnknownOutcomeException)
+        {
+            _saveUncertain = true;
+            _error = "Исход записи связи неизвестен. Не повторяйте сохранение: повторная бизнес-команда запрещена.";
+        }
         catch (SqlException)
         {
             _error = "Не удалось сохранить связь. Подробности ошибки приведены выше. Введённые данные сохранены.";
@@ -346,7 +359,12 @@
             await ReturnSavedAsync(saved);
             return;
         }
-        if (_busy || !_ready || _request?.Id <= 0 || _original is null || _disposed) return;
+        if (_saveUncertain || _busy || !_ready || _request?.Id <= 0 || _original is null || _dialog is null || _disposed) return;
+        if (_dialog.Return != PersonReturnMode.Browse && !_dialog.CanDeliver)
+        {
+            _error = _dialog.DeliveryError;
+            return;
+        }
         _busy = true;
         _error = null;
         try
@@ -370,6 +388,11 @@
                 await ReturnSavedAsync(_savedResult);
             }
             else _error = WriteError(result.Status);
+        }
+        catch (PersonSaveUnknownOutcomeException)
+        {
+            _saveUncertain = true;
+            _error = "Исход удаления связи неизвестен. Не повторяйте удаление: повторная бизнес-команда запрещена.";
         }
         catch (SqlException)
         {

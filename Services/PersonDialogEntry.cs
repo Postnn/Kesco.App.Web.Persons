@@ -87,16 +87,27 @@ public sealed record PersonDialogEntry(int Clid, string Control, PersonReturnMod
         var callbackUrl = Read("callbackUrl");
         var entry = new PersonDialogEntry(clid, control, result, callbackKey, callbackUrl, section,
             Read("title") ?? "", ids, returnFormat);
-        return entry with { StaticDeliveryError = ValidateCallback(address, config, result, callbackUrl) };
+        return entry with { StaticDeliveryError = ValidateCallback(address, config, result, control, callbackKey, callbackUrl) };
     }
 
-    private static string? ValidateCallback(Uri address, IConfiguration config, PersonReturnMode mode, string? callback)
+    private static string? ValidateCallback(Uri address, IConfiguration config, PersonReturnMode mode,
+        string control, string? key, string? callback)
     {
-        if (mode is PersonReturnMode.Browse or PersonReturnMode.Clay || string.IsNullOrWhiteSpace(callback)) return null;
-        if (!Uri.TryCreate(address, callback, out var target) || target.Scheme is not ("http" or "https") ||
-            target.UserInfo.Length > 0 || target.Fragment.Length > 0 ||
-            !target.AbsolutePath.EndsWith("/DialogResult.ashx", StringComparison.OrdinalIgnoreCase) || !Trusted(address, target, config))
-            return "Некорректный адрес callbackUrl для передачи результата.";
+        if (mode is PersonReturnMode.Browse or PersonReturnMode.Clay) return null;
+        var effectiveControl = control;
+        var effectiveKey = key ?? "";
+        if (!string.IsNullOrWhiteSpace(callback))
+        {
+            if (!Uri.TryCreate(address, callback, out var target) || target.Scheme is not ("http" or "https") ||
+                target.UserInfo.Length > 0 || target.Fragment.Length > 0 ||
+                !target.AbsolutePath.EndsWith("/DialogResult.ashx", StringComparison.OrdinalIgnoreCase) || !Trusted(address, target, config))
+                return "Некорректный адрес callbackUrl для передачи результата.";
+            var targetQuery = QueryHelpers.ParseQuery(target.Query);
+            if (effectiveControl.Length == 0) effectiveControl = targetQuery.GetValueOrDefault("control").ToString();
+            if (effectiveKey.Length == 0) effectiveKey = targetQuery.GetValueOrDefault("callbackkey").ToString();
+        }
+        if (effectiveKey.Length > 0 && effectiveControl.Length == 0)
+            return "Для callbackKey не задан control в параметрах callbackUrl.";
         return null;
     }
 
