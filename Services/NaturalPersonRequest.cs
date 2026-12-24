@@ -24,13 +24,17 @@ public sealed record NaturalPersonRequest(int CardId, int? PersonId, bool EditCa
                 id < 0 || id == 0 && !zero) throw new FormatException($"Неверный параметр {name}.");
             return id;
         }
-        var card = Id("id") ?? 0;
+        var cardValue = Id("id", true);
+        var card = cardValue ?? 0;
         var person = Id("personid");
         var client = Id("idclient");
         if (person.HasValue && client.HasValue && person != client)
             throw new FormatException("Параметры personID и idClient конфликтуют.");
         var act = Id("act", true);
-        if (act is > 1) throw new FormatException("Неверный параметр act.");
+        if (act is > 1 || act == 1 && (person ?? client) is not > 0)
+            throw new FormatException("Для act=1 необходим существующий personID или idClient.");
+        if (cardValue == 0 && (act != 1 || (person ?? client) is not > 0) || card > 0 && act == 0)
+            throw new FormatException("Параметры id и act не соответствуют режиму карточки.");
         var employer = Id("employerid", true);
         DateTime? Day(string name)
         {

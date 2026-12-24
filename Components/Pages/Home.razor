@@ -538,9 +538,14 @@
     private async Task CreateNatural()
     {
         if (!_ready || _openingNatural || _returning || _disposed || _entry is null) return;
+        var entry = _entry;
+        if (entry.Return != PersonReturnMode.Browse && !entry.CanDeliver)
+        {
+            Snackbar.Add(entry.DeliveryError ?? "Канал передачи результата недоступен.", Severity.Error);
+            return;
+        }
         _openingNatural = true;
         var createVersion = ++_createVersion;
-        var entry = _entry;
         var requestId = _requestId;
         var address = Navigation.ToAbsoluteUri("Natural.aspx").AbsoluteUri;
         if (!string.IsNullOrWhiteSpace(_search.Query.Search))
@@ -551,6 +556,9 @@
         {
             if (entry.Return == PersonReturnMode.Clay)
             {
+                address = QueryHelpers.AddQueryString(address, "returnFormat", "items");
+                if (entry.SectionId.HasValue)
+                    address = QueryHelpers.AddQueryString(address, "sectionId", entry.SectionId.Value.ToString());
                 await AdvancedSearch.OpenRecoverableAsync(address, false, Guid.NewGuid().ToString("N"),
                     token => Task.FromResult(!_disposed && ReferenceEquals(entry, _entry) && requestId == _requestId),
                     (_, _) => Task.CompletedTask,
@@ -592,7 +600,7 @@
         if (_disposed || token.IsCancellationRequested || !ReferenceEquals(entry, _entry) || requestId != _requestId)
             return ClaySelectReturnDecision.Stale;
         var choices = PersonDialogResult.ParseSelection(value.GetRawText());
-        if (choices.Count != 1) return ClaySelectReturnDecision.Rejected;
+        if (choices.Count != 1 || choices[0].SectionId != entry.SectionId) return ClaySelectReturnDecision.Rejected;
         var choice = choices[0];
         object result = entry.ReturnFormat == "items"
             ? new[] { new { value = choice.Id, label = choice.Label, sectionId = entry.SectionId } }

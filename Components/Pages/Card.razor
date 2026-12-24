@@ -5,6 +5,7 @@
 @using Clayzor.Lib.DALC
 @using Clayzor.Lib.Entities.Persons
 @using Clayzor.Lib.Web.Controls.Services
+@using Kesco.App.Web.Persons.Services
 @using Microsoft.AspNetCore.WebUtilities
 @using Microsoft.Data.SqlClient
 @inject NavigationManager Navigation
@@ -113,7 +114,7 @@
                 _error = "Свободный период отсутствует или лицо недоступно.";
                 return;
             }
-            var value = new { PersonID = choice.PersonId, From = choice.From, To = choice.To };
+            var value = PersonDialogResult.PeriodValue(choice);
             var requestId = QueryHelpers.ParseQuery(new Uri(Navigation.Uri).Query).GetValueOrDefault("requestId").ToString();
             var sent = requestId.Length > 0
                 ? await JS.InvokeAsync<bool>("claySelectAdvancedSearch.returnValue", token, requestId, value)

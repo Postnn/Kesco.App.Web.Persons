@@ -1,10 +1,11 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Clayzor.Lib.Entities.Persons;
 
 namespace Kesco.App.Web.Persons.Services;
 
 /// <summary>Выбранное лицо с сохранением пустой подписи.</summary>
-public sealed record PersonChoice(int Id, string Label);
+public sealed record PersonChoice(int Id, string Label, int? SectionId = null);
 
 /// <summary>Сериализация подтверждённых результатов выбора.</summary>
 public static class PersonDialogResult
@@ -16,30 +17,44 @@ public static class PersonDialogResult
     /// <summary>Формирует строку ID + U+001F + label для старого клиента.</summary>
     public static string LegacyText(PersonChoice choice) => $"{choice.Id}\u001F{choice.Label}";
 
+    /// <summary>Создаёт объект Card с явными ключами personID/from/to для JSRuntime camelCase.</summary>
+    public static object PeriodValue(PersonCardPeriodChoice choice) => new PeriodWire
+    {
+        PersonID = choice.PersonId, From = choice.From, To = choice.To
+    };
+
+    /// <summary>Сериализует период тем же Web-контрактом, который применяет JSRuntime.</summary>
+    public static string PeriodJson(PersonCardPeriodChoice choice) =>
+        JsonSerializer.Serialize(PeriodValue(choice), JsonSerializerOptions.Web);
+
     /// <summary>Разбирает типизированный результат Card с включительными календарными датами.</summary>
     public static PersonCardPeriodChoice? ParsePeriod(string? json)
     {
         if (string.IsNullOrWhiteSpace(json)) return null;
         try
         {
-            using var document = JsonDocument.Parse(json);
-            var root = document.RootElement;
-            if (root.ValueKind != JsonValueKind.Object ||
-                !root.TryGetProperty("PersonID", out var id) || !id.TryGetInt32(out var personId) || personId <= 0)
-                return null;
-            DateTime? ReadDay(string name)
-            {
-                if (!root.TryGetProperty(name, out var value) || value.ValueKind == JsonValueKind.Null) return null;
-                return value.ValueKind == JsonValueKind.String && value.TryGetDateTime(out var day) ? day.Date : throw new FormatException();
-            }
-            var from = ReadDay("From");
-            var to = ReadDay("To");
-            return from.HasValue && to.HasValue && from > to ? null : new(personId, from, to);
+            var value = JsonSerializer.Deserialize<PeriodWire>(json, JsonSerializerOptions.Web);
+            if (value is null || value.PersonID <= 0) return null;
+            var from = value.From?.Date;
+            var to = value.To?.Date;
+            return from.HasValue && to.HasValue && from > to ? null : new(value.PersonID, from, to);
         }
         catch (Exception error) when (error is JsonException or FormatException or InvalidOperationException)
         {
             return null;
         }
+    }
+
+    private sealed class PeriodWire
+    {
+        [JsonPropertyName("personID"), JsonRequired]
+        public int PersonID { get; set; }
+
+        [JsonPropertyName("from"), JsonRequired]
+        public DateTime? From { get; set; }
+
+        [JsonPropertyName("to"), JsonRequired]
+        public DateTime? To { get; set; }
     }
 
     /// <summary>Разбирает строго типизированный массив; пустой массив не является выбором.</summary>
@@ -60,7 +75,14 @@ public static class PersonDialogResult
                 if (!int.TryParse(text, out var personId) || personId <= 0 || !ids.Add(personId)) return [];
                 var label = row.TryGetProperty("label", out var value) && value.ValueKind == JsonValueKind.String
                     ? value.GetString() ?? "" : "";
-                result.Add(new(personId, label));
+                int? sectionId = null;
+                if (row.TryGetProperty("sectionId", out var section) && section.ValueKind != JsonValueKind.Null)
+                {
+                    if (section.ValueKind != JsonValueKind.Number || !section.TryGetInt32(out var parsed) || parsed <= 0)
+                        return [];
+                    sectionId = parsed;
+                }
+                result.Add(new(personId, label, sectionId));
             }
             return result;
         }

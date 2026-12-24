@@ -411,6 +411,8 @@ else
     private bool _savingResponsible;
     private bool _savingActual;
     private long _responsibleVersion;
+    private long _cardOperationVersion;
+    private NaturalOpen? _naturalOpen;
     private PersonAccessSnapshot? _access;
     private bool _readSucceeded;
     private IReadOnlyList<PersonMenuItem> _items = [];
@@ -451,6 +453,7 @@ else
         _pending?.Cancel();
         CancelRefreshes();
         _version++;
+        _cardOperationVersion++;
         _states.Clear();
         _items = [];
         _message = null;
@@ -818,7 +821,19 @@ else
         if (HideOldVersion) address = QueryHelpers.AddQueryString(address, "hideOldVer", "true");
         address = QueryHelpers.AddQueryString(address, "return", "1");
         address = QueryHelpers.AddQueryString(address, "returnFormat", "items");
-        await OpenAsync(address, ApplyChangeAsync);
+        await OpenAsync(address, (value, token) => ApplyEditResultAsync(row.Id, value, token));
+    }
+
+    private async Task<ClaySelectReturnDecision> ApplyEditResultAsync(int expectedId, JsonElement value,
+        CancellationToken token)
+    {
+        if (_disposed || token.IsCancellationRequested) return ClaySelectReturnDecision.Stale;
+        var choices = PersonDialogResult.ParseSelection(value.GetRawText());
+        if (choices.Count != 1 || choices[0].Id != expectedId) return ClaySelectReturnDecision.Rejected;
+        await ReloadAsync();
+        _showReload = _message is not null;
+        if (_showReload && !_disposed) await InvokeAsync(StateHasChanged);
+        return ClaySelectReturnDecision.Accepted;
     }
 
     private string PersonLink(int id) => Navigation.ToAbsoluteUri($"Dossier.aspx?id={id}").AbsoluteUri;
@@ -1085,7 +1100,10 @@ else
         }
         var address = QueryHelpers.AddQueryString(link.Address!, "return", "1");
         if (IsCardAddress(address))
-            await OpenAsync(address, (value, token) => ApplyCardPeriodAsync(value, token, item.Id));
+        {
+            var operation = ++_cardOperationVersion;
+            await OpenAsync(address, (value, token) => ApplyCardPeriodAsync(value, token, item.Id, operation));
+        }
         else
         {
             address = QueryHelpers.AddQueryString(address, "returnFormat", "items");
@@ -1099,23 +1117,65 @@ else
          uri.AbsolutePath.EndsWith("/Card.aspx", StringComparison.OrdinalIgnoreCase) ||
          uri.AbsolutePath.EndsWith("/Card/Index", StringComparison.OrdinalIgnoreCase));
 
-    private async Task<ClaySelectReturnDecision> ApplyCardPeriodAsync(JsonElement value, CancellationToken token, int sectionId)
+    private async Task<ClaySelectReturnDecision> ApplyCardPeriodAsync(JsonElement value, CancellationToken token,
+        int sectionId, long operation)
     {
-        if (_disposed || token.IsCancellationRequested) return ClaySelectReturnDecision.Stale;
+        var personId = PersonId;
+        if (_disposed || token.IsCancellationRequested || operation != _cardOperationVersion)
+            return ClaySelectReturnDecision.Stale;
         var choice = PersonDialogResult.ParsePeriod(value.GetRawText());
-        if (choice is null || choice.PersonId != PersonId) return ClaySelectReturnDecision.Rejected;
+        if (choice is null || choice.PersonId != personId || PersonType != 2) return ClaySelectReturnDecision.Rejected;
+        if (_naturalOpen is { } pending)
+        {
+            if (pending.Completion is null || !pending.Completion.IsCompleted)
+                return pending.Operation == operation && pending.PersonId == personId
+                    ? ClaySelectReturnDecision.Accepted
+                    : ClaySelectReturnDecision.Stale;
+            _naturalOpen = null;
+        }
         var address = Navigation.ToAbsoluteUri("Natural.aspx").AbsoluteUri;
         address = QueryHelpers.AddQueryString(address, "personID", choice.PersonId.ToString());
         address = QueryHelpers.AddQueryString(address, "act", "1");
         address = QueryHelpers.AddQueryString(address, "sectionId", sectionId.ToString());
+        address = QueryHelpers.AddQueryString(address, "returnFormat", "items");
         if (Clid > 0) address = QueryHelpers.AddQueryString(address, "clid", Clid.ToString());
         if (choice.From.HasValue)
             address = QueryHelpers.AddQueryString(address, "from", choice.From.Value.ToString("yyyy-MM-dd"));
         if (choice.To.HasValue)
             address = QueryHelpers.AddQueryString(address, "to", choice.To.Value.ToString("yyyy-MM-dd"));
-        return await OpenAsync(address, ApplyChangeAsync)
-            ? ClaySelectReturnDecision.Accepted
-            : ClaySelectReturnDecision.Rejected;
+        var opened = new NaturalOpen(operation, personId);
+        _naturalOpen = opened;
+        var completion = OpenAsync(address, (result, cancellation) =>
+            ApplyNaturalChangeAsync(result, cancellation, operation, personId, sectionId));
+        opened.Completion = completion;
+        if (completion.IsCompleted)
+        {
+            if (ReferenceEquals(_naturalOpen, opened)) _naturalOpen = null;
+            return completion.Result ? ClaySelectReturnDecision.Accepted : ClaySelectReturnDecision.Rejected;
+        }
+        _ = ObserveNaturalOpenAsync(opened, completion);
+        await Task.CompletedTask;
+        return ClaySelectReturnDecision.Accepted;
+    }
+
+    private async Task ObserveNaturalOpenAsync(NaturalOpen opened, Task<bool> completion)
+    {
+        _ = await completion;
+        if (ReferenceEquals(_naturalOpen, opened)) _naturalOpen = null;
+    }
+
+    private async Task<ClaySelectReturnDecision> ApplyNaturalChangeAsync(JsonElement value, CancellationToken token,
+        long operation, int personId, int sectionId)
+    {
+        if (_disposed || token.IsCancellationRequested || operation != _cardOperationVersion || PersonId != personId)
+            return ClaySelectReturnDecision.Stale;
+        var choices = PersonDialogResult.ParseSelection(value.GetRawText());
+        if (choices.Count != 1 || choices[0].Id != personId || choices[0].SectionId != sectionId)
+            return ClaySelectReturnDecision.Rejected;
+        await ReloadAsync();
+        _showReload = _message is not null;
+        if (_showReload && !_disposed) await InvokeAsync(StateHasChanged);
+        return ClaySelectReturnDecision.Accepted;
     }
 
     private async Task<bool> RefreshCurrentUserAsync(CancellationToken token = default)
@@ -1189,6 +1249,13 @@ else
         _showReload = _message is not null;
         if (_showReload && !_disposed) await InvokeAsync(StateHasChanged);
         return ClaySelectReturnDecision.Accepted;
+    }
+
+    private sealed class NaturalOpen(long operation, int personId)
+    {
+        public long Operation { get; } = operation;
+        public int PersonId { get; } = personId;
+        public Task<bool>? Completion { get; set; }
     }
 
     private sealed class SectionState(PersonDossierSectionData data)
