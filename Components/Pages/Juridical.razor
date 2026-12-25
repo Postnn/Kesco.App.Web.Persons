@@ -61,8 +61,8 @@
                 <ClayCheckbox State="_card.Проверено" ReadOnly="true" Label="Проверено" />
                 @if (Creating)
                 {
-                    <Requisites Embedded="true" InitialCard="_card" ContextVersion="_requisitesVersion"
-                                AvailableForms="_forms" OnAccepted="ApplyRequisites" />
+                    <Requisites @key="_requisitesReset" Embedded="true" InitialCard="_card" ContextVersion="_requisitesVersion"
+                                AvailableForms="_forms" OnAccepted="ApplyRequisites" OnCanceled="ResetRequisites" />
                     <ClayField Options="_typesField">
                         <div>
                             <ClayButton Icon="@Icons.Material.Filled.Add" Text="Добавить типы лиц" OnClick="OpenTypesAsync" />
@@ -104,7 +104,7 @@
     private readonly ClayTextAreaOptions _comment = new() { Label = "Примечание", MaxLength = 300, Lines = 2, Immediate = true };
     private readonly ClayFieldOptions _typesField = new() { Label = "Типы лиц" };
     private readonly ClayFieldOptions _responsibleField = new() { Label = "Ответственные сотрудники" };
-    private readonly JuridicalBankSession _bank = new();
+    private JuridicalBankSession _bank = new();
     private JuridicalCardForSave? _card;
     private JuridicalPersonRequest? _request;
     private JuridicalPersonReadResult? _loaded;
@@ -126,6 +126,7 @@
     private JuridicalSavedResult? _savedResult;
     private IReadOnlyList<PersonFilterLookup> _forms = [];
     private long _requisitesVersion;
+    private long _requisitesReset;
     private long _operationVersion;
 
     [Inject(Key = "DS_person")] private DbManager Persons { get; set; } = null!;
@@ -145,6 +146,7 @@
         if (_sourceAddress == Navigation.Uri) return;
         _sourceAddress = Navigation.Uri;
         _operationVersion++;
+        _bank = new();
         _savedResult = null;
         _saveUncertain = false;
         _ready = false;
@@ -222,28 +224,31 @@
         { _error = _dialog.DeliveryError; return new(PersonSaveStatus.Denied, 0, [], "DeliveryError"); }
         var card = JuridicalPersonRules.Clone(_card);
         var creating = Creating;
-        var errors = JuridicalBankSession.Validate(card, creating, Types.SelectedIds.Count, _responsibleIds.Length);
+        var typeIds = Types.SelectedIds.ToArray();
+        var responsibleIds = _responsibleIds.ToArray();
+        var errors = JuridicalBankSession.Validate(card, creating, typeIds.Length, responsibleIds.Length);
         if (errors.Count > 0) { _error = string.Join(" ", errors); return new(PersonSaveStatus.Denied, 0, [], "Validation"); }
         _submissionLabel = card.Кличка ?? "";
         var result = await PersonCompositeSaveData.SaveAsync(Persons, Users, await PrincipalAsync(),
-            CompositeRequest(null, card), token);
+            CompositeRequest(null, card, typeIds, responsibleIds), token);
         if (result.Status != PersonSaveStatus.Issues) return result;
-        return await ConfirmIssuesAsync(result.Issues, card, token);
+        return await ConfirmIssuesAsync(result.Issues, card, typeIds, responsibleIds, token);
     }
 
-    private PersonCompositeSaveRequest CompositeRequest(PersonSaveConfirmation? confirmation, JuridicalCardForSave card) =>
+    private PersonCompositeSaveRequest CompositeRequest(PersonSaveConfirmation? confirmation, JuridicalCardForSave card,
+        int[] typeIds, int[] responsibleIds) =>
         new(_bank.ForSave(card))
         {
             Confirmation = confirmation,
-            Types = Creating ? new PersonTypeWriteRequest(0, 1, 0, [], Types.SelectedIds.ToArray()) : null,
-            ResponsibleEmployees = Creating ? new ResponsibleMergeRequest(0, 0, [], _responsibleIds.ToArray()) : null
+            Types = card.КодЛица == 0 ? new PersonTypeWriteRequest(0, 1, 0, [], typeIds) : null,
+            ResponsibleEmployees = card.КодЛица == 0 ? new ResponsibleMergeRequest(0, 0, [], responsibleIds) : null
         };
 
     private async Task<PersonSaveOperationResult> ConfirmIssuesAsync(IReadOnlyList<PersonSaveIssue> issues,
-        JuridicalCardForSave card, CancellationToken token)
+        JuridicalCardForSave card, int[] typeIds, int[] responsibleIds, CancellationToken token)
     {
         if (CurrentUser is null) return new(PersonSaveStatus.Denied, 0, [], "Card");
-        var fields = EditorFields(card);
+        var fields = EditorFields(card, typeIds, responsibleIds);
         var snapshot = PersonDuplicatePolicy.Snapshot(fields);
         var parameters = new DialogParameters<PersonDuplicatesDialog>
         {
@@ -262,10 +267,13 @@
                 ?? decision.PersonId.ToString();
             return new(PersonSaveStatus.Saved, decision.PersonId, [], "Existing");
         }
+        if (!typeIds.Order().SequenceEqual(Types.SelectedIds.Order()) ||
+            !responsibleIds.Order().SequenceEqual(_responsibleIds.Order()))
+            return new(PersonSaveStatus.Conflict, 0, [], "Assignments");
         var confirmation = new PersonSaveConfirmation(card.КодЛица, snapshot,
             PersonDuplicatePolicy.Snapshot(EditorFields(_card!)), issues);
         return await PersonCompositeSaveData.SaveAsync(Persons, Users, await PrincipalAsync(),
-            CompositeRequest(confirmation, card), token);
+            CompositeRequest(confirmation, card, typeIds, responsibleIds), token);
     }
 
     private async Task HandleResultAsync(PersonSaveOperationResult result)
@@ -322,6 +330,8 @@
         _requisitesVersion++;
         _bank.ChangeTerritory();
     }
+
+    private void ResetRequisites() => _requisitesReset++;
 
     private void ApplyRequisites(JuridicalRequisitesValue result)
     {
@@ -387,7 +397,7 @@
     private void RemoveResponsible(int id) => _responsibleIds = _responsibleIds.Where(item => item != id).ToArray();
     private string ResponsibleName(int id) => _responsibleNames.GetValueOrDefault(id) ?? $"#{id}";
     private async Task<string?> PrincipalAsync() => (await Auth.GetAuthenticationStateAsync()).User.Identity?.Name;
-    private IReadOnlyList<string?> EditorFields(JuridicalCardForSave card) =>
+    private IReadOnlyList<string?> EditorFields(JuridicalCardForSave card, int[]? typeIds = null, int[]? responsibleIds = null) =>
     [
         card.КодЛица.ToString(), card.КодКарточки.ToString(), card.Кличка, card.КодТерритории?.ToString(),
         card.КодБизнесПроекта?.ToString(), card.ГосОрганизация.ToString(), card.ИНН, card.ОГРН, card.ОКПО,
@@ -395,7 +405,8 @@
         card.От?.ToString("O"), card.До?.ToString("O"), card.КодОргПравФормы?.ToString(),
         card.КраткоеНазваниеРус, card.КраткоеНазваниеРусРП, card.КраткоеНазваниеЛат, card.ПолноеНазвание,
         card.ОКОНХ, card.ОКВЭД, card.КПП, card.КодЖД, card.АдресЮридический, card.АдресЮридическийЛат,
-        string.Join(',', Types.SelectedIds.Order()), string.Join(',', _responsibleIds.Order())
+        string.Join(',', (typeIds ?? Types.SelectedIds.ToArray()).Order()),
+        string.Join(',', (responsibleIds ?? _responsibleIds).Order())
     ];
 
     private async Task CancelAsync()

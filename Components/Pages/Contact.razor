@@ -39,30 +39,30 @@
                 {
                     <ClaySelect TItem="PersonFilterLookup" TValue="int?" DataSource="CountryData"
                         ValueSelector="@(item => (int?)item.Id)" TextSelector="@(item => item.Name)"
-                        Value="@_model.CountryId" ValueChanged="value => _model.CountryId = value" Options="_countryOptions" />
-                    <ClayTextBox Value="@_model.Zip" ValueChanged="value => _model.Zip = value" Options="_zip" />
-                    <ClayTextBox Value="@_model.Region" ValueChanged="value => _model.Region = value" Options="_region" />
-                    <ClayTextBox Value="@_model.CityName" ValueChanged="value => _model.CityName = value" Options="_city" />
-                    <ClayTextBox Value="@_model.CityNameRus" ValueChanged="value => _model.CityNameRus = value" Options="_cityRus" />
-                    <ClayTextBox Value="@_model.Address" ValueChanged="value => _model.Address = value" Options="_address" />
+                        Value="@_model.CountryId" ValueChanged="value => ChangeInput(item => item.CountryId = value)" Options="_countryOptions" />
+                    <ClayTextBox Value="@_model.Zip" ValueChanged="value => ChangeInput(item => item.Zip = value)" Options="_zip" />
+                    <ClayTextBox Value="@_model.Region" ValueChanged="value => ChangeInput(item => item.Region = value)" Options="_region" />
+                    <ClayTextBox Value="@_model.CityName" ValueChanged="value => ChangeInput(item => item.CityName = value)" Options="_city" />
+                    <ClayTextBox Value="@_model.CityNameRus" ValueChanged="value => ChangeInput(item => item.CityNameRus = value)" Options="_cityRus" />
+                    <ClayTextBox Value="@_model.Address" ValueChanged="value => ChangeInput(item => item.Address = value)" Options="_address" />
                 }
                 else if (_model.ContactTypeId < 40)
                 {
-                    <ClayTextBox Value="@_model.CountryPhoneCode" ValueChanged="value => _model.CountryPhoneCode = value" Options="_countryPhone" />
-                    <ClayTextBox Value="@_model.CityPhoneCode" ValueChanged="value => _model.CityPhoneCode = value" Options="_cityPhone" />
-                    <ClayTextBox Value="@_model.PhoneNumber" ValueChanged="value => _model.PhoneNumber = value" Options="_phone" />
-                    <ClayTextBox Value="@_model.PhoneNumberAdd" ValueChanged="value => _model.PhoneNumberAdd = value" Options="_extension" />
+                    <ClayTextBox Value="@_model.CountryPhoneCode" ValueChanged="value => ChangeInput(item => item.CountryPhoneCode = value)" Options="_countryPhone" />
+                    <ClayTextBox Value="@_model.CityPhoneCode" ValueChanged="value => ChangeInput(item => item.CityPhoneCode = value)" Options="_cityPhone" />
+                    <ClayTextBox Value="@_model.PhoneNumber" ValueChanged="value => ChangeInput(item => item.PhoneNumber = value)" Options="_phone" />
+                    <ClayTextBox Value="@_model.PhoneNumberAdd" ValueChanged="value => ChangeInput(item => item.PhoneNumberAdd = value)" Options="_extension" />
                     <ClayTextBox Value="@_model.PhoneNumberCorporative" ValueChanged="value => _model.PhoneNumberCorporative = value" Options="_corporative" />
                 }
                 else if (_model.ContactTypeId < 54)
                 {
-                    <ClayTextBox Value="@_model.ContactText" ValueChanged="value => _model.ContactText = value" Options="_contactText" />
+                    <ClayTextBox Value="@_model.ContactText" ValueChanged="value => ChangeInput(item => item.ContactText = value)" Options="_contactText" />
                 }
                 else
                 {
-                    <ClayTextBox Value="@_model.OtherContact" ValueChanged="value => _model.OtherContact = value" Options="_other" />
+                    <ClayTextBox Value="@_model.OtherContact" ValueChanged="value => ChangeInput(item => item.OtherContact = value)" Options="_other" />
                 }
-                <ClayTextArea Value="@_model.Comment" ValueChanged="value => _model.Comment = value" Options="_comment" />
+                <ClayTextArea Value="@_model.Comment" ValueChanged="value => ChangeInput(item => item.Comment = value)" Options="_comment" />
                 <ClayButton Icon="@Icons.Material.Filled.Refresh" Text="Обновить текст контакта" OnClick="PreviewAsync" />
                 <MudText Typo="Typo.body1" title="@_model.ContactText">@_model.ContactText</MudText>
             </ClayEditorFocusScope>
@@ -160,9 +160,10 @@
             if (CurrentUser is null) { _error = "Не удалось подтвердить текущего сотрудника."; return; }
             _types = await PersonContactData.ReadTypesAsync(Persons, _request.TypeIds, _request.CategoryIds, _lifetime.Token);
             if (version != _operationVersion) return;
-            _model = await PersonContactData.ReadAsync(Persons, _request.ContactId, _request.PersonId, _lifetime.Token);
+            var model = await PersonContactData.ReadAsync(Persons, _request.ContactId, _request.PersonId, _lifetime.Token);
             if (version != _operationVersion) return;
-            if (_model is null) { _error = "Контакт или владелец не найден либо недоступен."; return; }
+            if (model is null) { _error = "Контакт или владелец не найден либо недоступен."; return; }
+            _model = model;
             if (_model.Id == 0)
             {
                 if (_request.PersonId <= 0) { _error = "Не указан владелец нового контакта."; return; }
@@ -197,6 +198,18 @@
         finally { if (version == _operationVersion) _busy = false; }
     }
 
+    private void ChangeInput(Action<PersonContact> change)
+    {
+        if (_model is null) return;
+        change(_model);
+        _previewVersion++;
+        if (_model.ContactTypeId is >= 20 and < 40)
+            _phoneSession.Begin(new(_model.CountryPhoneCode, _model.CityPhoneCode, _model.PhoneNumber)
+            {
+                Extension = _model.PhoneNumberAdd, Corporative = _model.PhoneNumberCorporative
+            });
+    }
+
     private async Task ChangeType(int value)
     {
         if (_model is null || _model.ContactTypeId == value) return;
@@ -204,6 +217,11 @@
         _model.ContactTypeId = value;
         if (previousGroup != Group(value)) _model.ContactText = _model.OtherContact = "";
         _previewVersion++;
+        if (_model.ContactTypeId is >= 20 and < 40)
+            _phoneSession.Begin(new(_model.CountryPhoneCode, _model.CityPhoneCode, _model.PhoneNumber)
+            {
+                Extension = _model.PhoneNumberAdd, Corporative = _model.PhoneNumberCorporative
+            });
         await PreviewAsync();
     }
 
@@ -263,6 +281,11 @@
     private async Task SaveAsync()
     {
         if (_savedValue is not null) { await ReturnAsync(_savedValue); return; }
+        if (_dialog is not null && _dialog.Return != PersonReturnMode.Browse && !_dialog.CanDeliver)
+        {
+            _error = _dialog.DeliveryError;
+            return;
+        }
         if (_busy || !_ready || _model is null || !CanWrite || _saveUncertain) return;
         var version = _operationVersion;
         _busy = true;
@@ -280,13 +303,14 @@
             }, _lifetime.Token);
             if (result is null || result.Stage == "Validation" || version != _operationVersion) return;
             if (result.Status != PersonSaveStatus.Saved) { _error = "Контакт не сохранён: владелец или строка изменились либо недостаточно прав."; return; }
-            _model = await PersonContactData.ReadAsync(Persons, result.NewId, _model.OwnerPersonId, _lifetime.Token);
-            if (_model is null || version != _operationVersion)
+            var confirmed = await PersonContactData.ReadAsync(Persons, result.NewId, _model.OwnerPersonId, _lifetime.Token);
+            if (confirmed is null || version != _operationVersion)
             {
                 _saveUncertain = true;
                 _error = "Контакт сохранён, но подтверждающее чтение не удалось. Повторная запись запрещена.";
                 return;
             }
+            _model = confirmed;
             var command = PersonContactRules.ForSave(_model);
             _savedValue = _request!.DocView ? PersonContactRules.DocViewValue(command) : command;
             await ReturnAsync(_savedValue);
@@ -297,6 +321,7 @@
 
     private async Task DeleteAsync()
     {
+        if (_savedValue is not null) { await ReturnAsync(_savedValue); return; }
         if (_model is null || _model.Id <= 0 || _busy || !CanDelete || _saveUncertain) return;
         if (_dialog is not null && _dialog.Return != PersonReturnMode.Browse && !_dialog.CanDeliver)
         {
@@ -319,7 +344,7 @@
             var result = await PersonContactData.DeleteAsync(Persons, Users, login, _model.OwnerPersonId, _model, _lifetime.Token);
             if (result.Status == PersonSaveStatus.Saved)
             {
-                _savedValue = _model with { };
+                _savedValue = _request!.DocView ? PersonContactRules.DocViewValue(_model) : _model with { };
                 await ReturnAsync(_savedValue);
             }
             else _error = "Контакт не удалён: владелец, версия или строка изменились.";
@@ -338,10 +363,12 @@
         _deliveryPending = true;
         try
         {
-            var sent = value is PersonContact contact && !_request!.DocView
-                ? await PersonEditorResult.ReturnAsync(JS, Navigation, Config, _dialog, _requestId,
-                    contact.Id, contact.OwnerPersonId, contact.ContactText, null, _lifetime.Token)
-                : await ClayDialogResult.ReturnAsync(JS, Navigation, Config, value, false);
+            var sent = _dialog.Return == PersonReturnMode.Clay && _request!.DocView
+                ? await JS.InvokeAsync<bool>("claySelectAdvancedSearch.returnValue", _lifetime.Token, _requestId, value)
+                : value is PersonContact contact && !_request!.DocView
+                    ? await PersonEditorResult.ReturnAsync(JS, Navigation, Config, _dialog, _requestId,
+                        contact.Id, contact.OwnerPersonId, contact.ContactText, _dialog.SectionId, _lifetime.Token)
+                    : await ClayDialogResult.ReturnAsync(JS, Navigation, Config, value, false);
             if (!sent) _error = "Результат сохранён, но не передан. Повторная запись не будет выполнена.";
         }
         finally { _deliveryPending = false; }

@@ -223,7 +223,8 @@
             {
                 var login = (await Auth.GetAuthenticationStateAsync()).User.Identity?.Name;
                 var command = JuridicalPersonRules.ForSave(_card, true);
-                var result = await PersonCardSaveData.SaveAsync(Persons, Users, login, command, null, true, token);
+                var result = await PersonCardSaveData.SaveAsync(Persons, Users, login, command, null,
+                    _request?.OperationTypeId != 0, token);
                 return result.Status == PersonSaveStatus.Issues
                     ? await ConfirmIssuesAsync(result.Issues, command, token) : result;
             }, _lifetime.Token);
@@ -267,7 +268,8 @@
             return new(PersonSaveStatus.Denied, 0, [], "DuplicateCanceled");
         var confirmation = new PersonSaveConfirmation(command.КодЛица, snapshot,
             PersonDuplicatePolicy.Snapshot(EditorFields(_card)), issues);
-        return await PersonCardSaveData.SaveAsync(Persons, Users, login, command, confirmation, true, token);
+        return await PersonCardSaveData.SaveAsync(Persons, Users, login, command, confirmation,
+            _request?.OperationTypeId != 0, token);
     }
 
     private static IReadOnlyList<string?> EditorFields(JuridicalCardForSave card) =>
@@ -288,6 +290,8 @@
             {
                 SavedRecord record when _dialog is not null => await PersonEditorResult.ReturnAsync(JS, Navigation,
                     Config, _dialog, _requestId, record.Id, record.PersonId, record.Label, record.SectionId, _lifetime.Token),
+                JuridicalCardForSave local when _dialog?.Return == PersonReturnMode.Clay =>
+                    await JS.InvokeAsync<bool>("claySelectAdvancedSearch.returnValue", _lifetime.Token, _requestId, LocalValue(local)),
                 JuridicalCardForSave local => await ClayDialogResult.ReturnAsync(JS, Navigation, Config,
                     LocalValue(local), false),
                 _ => false
@@ -299,12 +303,14 @@
 
     private async Task DeleteAsync()
     {
+        if (_savedValue is not null) { await DeliverSavedAsync(_savedValue); return; }
         if (!CanDelete || _busy || _card is null || _saveUncertain) return;
         if (_dialog is not null && _dialog.Return != PersonReturnMode.Browse && !_dialog.CanDeliver)
         {
             _error = _dialog.DeliveryError;
             return;
         }
+        var operationVersion = _operationVersion;
         _busy = true;
         try
         {
@@ -316,7 +322,7 @@
             };
             var dialog = await Dialogs.ShowExAsync<ConfirmDialog>("Удаление версии реквизитов", parameters,
                 new DialogOptionsEx { DragMode = MudDialogDragMode.Simple, BackdropClick = false });
-            if ((await dialog.Result).Canceled) return;
+            if ((await dialog.Result).Canceled || operationVersion != _operationVersion) return;
             var login = (await Auth.GetAuthenticationStateAsync()).User.Identity?.Name;
             var result = await JuridicalPersonData.DeleteAsync(Persons, Users, login,
                 _card.КодКарточки, _card.КодЛица, _lifetime.Token);
@@ -327,8 +333,12 @@
             }
             else _error = "Версия не удалена: она отсутствует, принадлежит другому лицу или стала последней.";
         }
-        catch (SqlException) { _error = "Не удалось удалить версию. Подробности ошибки приведены выше."; }
-        finally { _busy = false; }
+        catch (SqlException)
+        {
+            _saveUncertain = true;
+            _error = "Исход удаления неизвестен. Повторная команда запрещена до сверки.";
+        }
+        finally { if (operationVersion == _operationVersion) _busy = false; }
     }
 
     private async Task CancelAsync()

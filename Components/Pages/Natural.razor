@@ -221,7 +221,7 @@
     private Employee? CurrentUser { get; set; }
     private sealed record NaturalSavedResult(int Id, int PersonId, string Label, int? SectionId);
     private bool Creating => _card?.КодЛица == 0;
-    private bool AllowHistoricalWrites => Config.GetValue<bool>("Persons:AllowHistoricalWrites");
+    private bool AllowHistoricalWrites => PersonHistoricalWriteGate.IsAllowed(Persons);
     private bool SupportsWrite => _card is not null &&
         _card.WhatDo is SaveAction.СоздатьЛицо or SaveAction.РедактироватьЛицо
             or SaveAction.СоздатьКарточку or SaveAction.РедактироватьКарточку &&
@@ -485,7 +485,7 @@
             _error = "Другое лицо с таким псевдонимом уже существует.";
             return new(PersonSaveStatus.Denied, 0, [], "Validation");
         }
-        var result = await PersonCompositeSaveData.SaveAsync(Persons, Users, await PrincipalAsync(),
+        var result = await PersonCompositeSaveData.SaveIsolatedAsync(Persons, Users, await PrincipalAsync(),
             CompositeRequest(null, card, employerId, typeIds, responsibleIds), token, AllowHistoricalWrites);
         if (result.Status != PersonSaveStatus.Issues) return result;
         return await ConfirmIssuesAsync(result.Issues, token, card, employerId, typeIds, responsibleIds);
@@ -516,7 +516,7 @@
         }
         var confirmation = new PersonSaveConfirmation(card.КодЛица, snapshot,
             PersonDuplicatePolicy.Snapshot(EditorFields(card, employerId, typeIds, responsibleIds)), issues);
-        return await PersonCompositeSaveData.SaveAsync(Persons, Users, await PrincipalAsync(),
+        return await PersonCompositeSaveData.SaveIsolatedAsync(Persons, Users, await PrincipalAsync(),
             CompositeRequest(confirmation, card, employerId, typeIds, responsibleIds), token, AllowHistoricalWrites);
     }
 
@@ -763,7 +763,7 @@
             var dialog = await Dialogs.ShowExAsync<ConfirmDialog>("Удаление версии реквизитов", parameters,
                 new DialogOptionsEx { DragMode = MudDialogDragMode.Simple, BackdropClick = false });
             if ((await dialog.Result).Canceled || _disposed) return;
-            var result = await NaturalPersonData.DeleteAsync(Persons, Users, await PrincipalAsync(),
+            var result = await NaturalPersonData.DeleteIsolatedAsync(Persons, Users, await PrincipalAsync(),
                 _card.КодКарточки, _card.КодЛица, _lifetime.Token, AllowHistoricalWrites);
             if (result.Status != PersonSaveStatus.Saved)
             {
