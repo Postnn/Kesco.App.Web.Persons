@@ -29,7 +29,7 @@
             <ClayButton Icon="@Icons.Material.Filled.Cancel" Text="Отмена" OnClick="CancelAsync"
                         Disabled="@(!_ready || _returning)" />
         }
-        <ClayToolbarButton Options="CreateJuridicalOptions" OnClick="CreateJuridical" />
+        <ClayToolbarButton Options="CreateJuridicalOptions" Disabled="@(_openingNatural || _search.Loading)" OnClick="CreateJuridical" />
         <ClayToolbarButton Options="CreateNaturalOptions" Disabled="@(_openingNatural || _search.Loading)" OnClick="CreateNatural" />
     </Commands>
     <ChildContent>
@@ -533,9 +533,11 @@
         }
     }
 
-    private void CreateJuridical() => Snackbar.Add("Создание юридического лица будет подключено на этапе P26.", Severity.Info);
+    private async Task CreateJuridical() => await CreateAsync(false);
 
-    private async Task CreateNatural()
+    private async Task CreateNatural() => await CreateAsync(true);
+
+    private async Task CreateAsync(bool natural)
     {
         if (!_ready || _openingNatural || _returning || _disposed || _entry is null) return;
         var entry = _entry;
@@ -547,7 +549,7 @@
         _openingNatural = true;
         var createVersion = ++_createVersion;
         var requestId = _requestId;
-        var address = Navigation.ToAbsoluteUri("Natural.aspx").AbsoluteUri;
+        var address = Navigation.ToAbsoluteUri(natural ? "Natural.aspx" : "Juridical.aspx").AbsoluteUri;
         if (!string.IsNullOrWhiteSpace(_search.Query.Search))
             address = QueryHelpers.AddQueryString(address, "text", _search.Query.Search);
         var pending = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
@@ -577,14 +579,14 @@
                     if (entry.SectionId.HasValue)
                         address = QueryHelpers.AddQueryString(address, "sectionId", entry.SectionId.Value.ToString());
                 }
-                if (!await Windows.OpenAsync(address, "persons-natural-new", pending.Token))
-                    Snackbar.Add("Не удалось открыть создание физического лица.", Severity.Error);
+                if (!await Windows.OpenAsync(address, natural ? "persons-natural-new" : "persons-juridical-new", pending.Token))
+                    Snackbar.Add(natural ? "Не удалось открыть создание физического лица." : "Не удалось открыть создание юридического лица.", Severity.Error);
             }
         }
         catch (OperationCanceledException) when (_disposed || pending.IsCancellationRequested) { }
         catch (Exception error) when (error is JSException or JSDisconnectedException or InvalidOperationException or ArgumentException)
         {
-            if (!_disposed) Snackbar.Add("Не удалось открыть создание физического лица.", Severity.Error);
+            if (!_disposed) Snackbar.Add(natural ? "Не удалось открыть создание физического лица." : "Не удалось открыть создание юридического лица.", Severity.Error);
         }
         finally
         {

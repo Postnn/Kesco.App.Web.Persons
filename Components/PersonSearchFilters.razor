@@ -470,7 +470,7 @@ else
         Update(query => query with { Themes = (query.Themes ?? []).Where(item => item != id).ToArray() });
     }
 
-    private string EmployeeUrl(int id) => QueryHelpers.AddQueryString(Config["URI_user_form"] ?? "", "id", id.ToString());
+    private string EmployeeUrl(int id) => PersonUsersLink.EmployeeUrl(Config, id) ?? "";
 
     private async Task OpenEmployeeAsync(int id)
     {

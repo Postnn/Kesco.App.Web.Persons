@@ -182,8 +182,7 @@
         _loading = false;
     }
 
-    private string? EmployeeUrl(int employeeId) => string.IsNullOrWhiteSpace(Config["URI_user_form"])
-        ? null : QueryHelpers.AddQueryString(Config["URI_user_form"]!, "id", employeeId.ToString());
+    private string? EmployeeUrl(int employeeId) => PersonUsersLink.EmployeeUrl(Config, employeeId);
 
     private static string Message(PersonDossierEntryStatus status) => status switch
     {

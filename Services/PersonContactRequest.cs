@@ -7,6 +7,8 @@ namespace Kesco.App.Web.Persons.Services;
 public sealed record PersonContactRequest(int ContactId, int PersonId, string? InitialText,
     IReadOnlyList<int> TypeIds, IReadOnlyList<int> CategoryIds, bool DocView)
 {
+    /// <summary>Признак вызова из списка контактов сохраняется без изменения маршрута.</summary>
+    public bool PersonsListContact { get; init; }
     /// <summary>Разбирает только поддерживаемые параметры и числовые пересечения фильтров.</summary>
     public static PersonContactRequest Parse(Uri address)
     {
@@ -34,6 +36,10 @@ public sealed record PersonContactRequest(int ContactId, int PersonId, string? I
         return new(Id("id"), Id("idclient"),
             values.TryGetValue("personcontacttext", out var text) ? text.ToString() : null,
             Ids("personcontacttype"), Ids("personcontactcategor"),
-            values.TryGetValue("docview", out var docview) && docview.ToString() == "yes");
+            values.TryGetValue("docview", out var docview) && docview.ToString() == "yes")
+        {
+            PersonsListContact = values.TryGetValue("personslistcontact", out var list) &&
+                list.ToString() is "1" or "true" or "yes"
+        };
     }
 }

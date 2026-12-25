@@ -35,33 +35,34 @@
         @if (_ready && _card is not null)
         {
             <ClayEditorFocusScope Label="Поля юридического лица" Ready="_ready" Inert="_busy || !CanWrite">
-                <ClayTextBox Value="_card.Кличка" ValueChanged="value => _card.Кличка = value" Options="_nickname" />
+                <ClayTextBox Value="@_card.Кличка" ValueChanged="value => _card.Кличка = value" Options="_nickname" />
                 <ClaySelect TItem="PersonFilterLookup" TValue="int?" DataSource="CountryData"
                     ValueSelector="@(item => (int?)item.Id)" TextSelector="@(item => item.Name)"
-                    Value="_card.КодТерритории" ValueChanged="ChangeCountry" Options="_country" />
+                    Value="@_card.КодТерритории" ValueChanged="ChangeCountry" Options="_country" />
                 @if (CanSelectProject)
                 {
                     <ClaySelect TItem="PersonFilterLookup" TValue="int?" DataSource="ProjectData"
                         ValueSelector="@(item => (int?)item.Id)" TextSelector="@(item => item.Name)"
-                        Value="_card.КодБизнесПроекта" ValueChanged="value => _card.КодБизнесПроекта = value" Options="_project" />
+                        Value="@_card.КодБизнесПроекта" ValueChanged="value => _card.КодБизнесПроекта = value" Options="_project" />
                 }
                 <ClayCheckbox State="_card.ГосОрганизация != 0" StateChanged="value => _card.ГосОрганизация = value == true ? 1 : 0" Label="Государственная организация" />
-                <ClayTextBox Value="_card.ИНН" ValueChanged="value => _card.ИНН = value" Options="_inn" />
-                <ClayTextBox Value="_card.ОГРН" ValueChanged="value => _card.ОГРН = value" Options="_ogrn" />
-                <ClayTextBox Value="_card.ОКПО" ValueChanged="value => _card.ОКПО = value" Options="_okpo" />
+                <ClayTextBox Value="@_card.ИНН" ValueChanged="value => _card.ИНН = value" Options="_inn" />
+                <ClayTextBox Value="@_card.ОГРН" ValueChanged="value => _card.ОГРН = value" Options="_ogrn" />
+                <ClayTextBox Value="@_card.ОКПО" ValueChanged="value => _card.ОКПО = value" Options="_okpo" />
                 <ClayCheckbox State="_bankMode" StateChanged="@(value => ChangeBankMode(value == true))" Label="Банк" />
                 <div class="d-flex align-end gap-2">
-                    <ClayTextBox Value="_card.БИК" ValueChanged="value => _card.БИК = value" Options="_bik" />
+                    <ClayTextBox Value="@_card.БИК" ValueChanged="value => _card.БИК = value" Options="_bik" />
                     <ClayButton Icon="@Icons.Material.Filled.Search" Text="Выбрать банк" Disabled="_busy || !_bankMode" OnClick="OpenBankAsync" />
                 </div>
-                <ClayTextBox Value="_card.SWIFT" ValueChanged="value => _card.SWIFT = value" Options="_swift" />
-                <ClayTextBox Value="_card.КорСчет" ValueChanged="value => _card.КорСчет = value" Options="_account" />
-                <ClayTextBox Value="_card.БИКРКЦ" ValueChanged="value => _card.БИКРКЦ = value" Options="_rkc" />
-                <ClayTextArea Value="_card.Примечание" ValueChanged="value => _card.Примечание = value" Options="_comment" />
+                <ClayTextBox Value="@_card.SWIFT" ValueChanged="value => _card.SWIFT = value" Options="_swift" />
+                <ClayTextBox Value="@_card.КорСчет" ValueChanged="value => _card.КорСчет = value" Options="_account" />
+                <ClayTextBox Value="@_card.БИКРКЦ" ValueChanged="value => _card.БИКРКЦ = value" Options="_rkc" />
+                <ClayTextArea Value="@_card.Примечание" ValueChanged="value => _card.Примечание = value" Options="_comment" />
                 <ClayCheckbox State="_card.Проверено" ReadOnly="true" Label="Проверено" />
                 @if (Creating)
                 {
-                    <Requisites Embedded="true" InitialCard="_card" OnAccepted="ApplyRequisites" />
+                    <Requisites Embedded="true" InitialCard="_card" ContextVersion="_requisitesVersion"
+                                AvailableForms="_forms" OnAccepted="ApplyRequisites" />
                     <ClayField Options="_typesField">
                         <div>
                             <ClayButton Icon="@Icons.Material.Filled.Add" Text="Добавить типы лиц" OnClick="OpenTypesAsync" />
@@ -123,11 +124,15 @@
     private bool _saveUncertain;
     private bool _deliveryPending;
     private JuridicalSavedResult? _savedResult;
+    private IReadOnlyList<PersonFilterLookup> _forms = [];
+    private long _requisitesVersion;
+    private long _operationVersion;
 
     [Inject(Key = "DS_person")] private DbManager Persons { get; set; } = null!;
     [Inject(Key = "DS_user")] private DbManager Users { get; set; } = null!;
     [Inject(Key = "project")] private PersonFilterLookupDataSource ProjectData { get; set; } = null!;
     [Inject(Key = "country")] private PersonFilterLookupDataSource CountryData { get; set; } = null!;
+    [Inject(Key = "incorporationForm")] private PersonFilterLookupDataSource FormData { get; set; } = null!;
     private sealed record JuridicalSavedResult(int Id, string Label, int? SectionId);
     private bool Creating => _card?.КодЛица == 0;
     private bool CanWrite => Creating || _loaded?.AccessLevel >= (int)PersonAccessLevel.ResponsibleForPerson;
@@ -139,6 +144,9 @@
     {
         if (_sourceAddress == Navigation.Uri) return;
         _sourceAddress = Navigation.Uri;
+        _operationVersion++;
+        _savedResult = null;
+        _saveUncertain = false;
         _ready = false;
         _busy = true;
         try
@@ -163,14 +171,17 @@
     private async Task LoadAsync()
     {
         if (_request is null) return;
+        var version = _operationVersion;
         _error = null;
         try
         {
             var login = (await Auth.GetAuthenticationStateAsync()).User.Identity?.Name;
             CurrentUser = await Employee.GetCurrentWithRolesAsync(Users, login, _lifetime.Token);
+            if (version != _operationVersion) return;
             if (CurrentUser is not { Id: > 0 }) { _error = "Не удалось подтвердить текущего сотрудника."; return; }
             _loaded = await JuridicalPersonData.ReadAsync(Persons, 0, _request.PersonId, false,
                 cancellationToken: _lifetime.Token);
+            if (version != _operationVersion) return;
             if (_loaded is null) { _error = "Юридическое лицо не найдено или недоступно."; return; }
             _card = _loaded.Card;
             if (Creating && !string.IsNullOrWhiteSpace(_request.Text)) _card.Кличка = _request.Text;
@@ -178,26 +189,30 @@
             _responsibleIds = Creating ? [CurrentUser.Id] : _loaded.ResponsibleIds.ToArray();
             _responsibleNames = Creating ? new() { [CurrentUser.Id] = CurrentUser.Name } : [];
             Types.Initialize(Creating ? [] : _loaded.TypeIds);
+            _forms = (await FormData.GetAllAsync(_lifetime.Token)).ToArray();
+            if (version != _operationVersion) return;
+            _requisitesVersion++;
             _ready = true;
         }
         catch (SqlException) { _error = "Не удалось загрузить юридическое лицо. Подробности ошибки приведены выше."; }
-        finally { _busy = false; }
+        finally { if (version == _operationVersion) _busy = false; }
     }
 
     private async Task SaveAsync()
     {
         if (_savedResult is { } saved) { await ReturnSavedAsync(saved); return; }
         if (_busy || !_ready || _card is null || !CanWrite || _saveUncertain) return;
+        var version = _operationVersion;
         _busy = true;
         _error = null;
         try
         {
             var result = await SaveSession.RunAsync(SaveCoreAsync, _lifetime.Token);
-            if (result is not null) await HandleResultAsync(result);
+            if (result is not null && version == _operationVersion) await HandleResultAsync(result);
         }
         catch (PersonSaveUnknownOutcomeException) { _saveUncertain = true; _error = "Исход записи неизвестен. Не повторяйте сохранение."; }
         catch (SqlException) { _error = "Не удалось сохранить юридическое лицо. Введённые данные сохранены."; }
-        finally { _busy = false; }
+        finally { if (version == _operationVersion) _busy = false; }
     }
 
     private async Task<PersonSaveOperationResult> SaveCoreAsync(CancellationToken token)
@@ -217,7 +232,7 @@
     }
 
     private PersonCompositeSaveRequest CompositeRequest(PersonSaveConfirmation? confirmation, JuridicalCardForSave card) =>
-        new(JuridicalPersonRules.ForSave(card, false))
+        new(_bank.ForSave(card))
         {
             Confirmation = confirmation,
             Types = Creating ? new PersonTypeWriteRequest(0, 1, 0, [], Types.SelectedIds.ToArray()) : null,
@@ -241,7 +256,12 @@
         if (await dialog.Result is not { Canceled: false, Data: PersonDuplicateDecision decision })
             return new(PersonSaveStatus.Denied, 0, [], "DuplicateCanceled");
         if (decision.Outcome == PersonDuplicateOutcome.Existing)
+        {
+            _submissionLabel = issues.Where(issue => issue.PersonId == decision.PersonId)
+                .Select(issue => issue.Nickname).FirstOrDefault(value => !string.IsNullOrWhiteSpace(value))
+                ?? decision.PersonId.ToString();
             return new(PersonSaveStatus.Saved, decision.PersonId, [], "Existing");
+        }
         var confirmation = new PersonSaveConfirmation(card.КодЛица, snapshot,
             PersonDuplicatePolicy.Snapshot(EditorFields(_card!)), issues);
         return await PersonCompositeSaveData.SaveAsync(Persons, Users, await PrincipalAsync(),
@@ -265,13 +285,8 @@
         _deliveryPending = true;
         try
         {
-            if (_dialog.Return == PersonReturnMode.Browse)
-            { Navigation.NavigateTo(QueryHelpers.AddQueryString(Navigation.ToAbsoluteUri("Dossier.aspx").AbsoluteUri, "id", saved.Id.ToString())); return; }
-            var sent = _dialog.ReturnFormat == "items"
-                ? await JS.InvokeAsync<bool>("claySelectAdvancedSearch.returnValue", _lifetime.Token, _requestId,
-                    new[] { new { value = saved.Id, label = saved.Label, sectionId = saved.SectionId } })
-                : await ClayDialogResult.ReturnAsync(JS, Navigation, Config,
-                    PersonDialogResult.LegacyText(new PersonChoice(saved.Id, saved.Label)), false);
+            var sent = await PersonEditorResult.ReturnAsync(JS, Navigation, Config, _dialog, _requestId,
+                saved.Id, saved.Id, saved.Label, saved.SectionId, _lifetime.Token);
             if (!sent) _error = "Лицо сохранено, но результат не передан. Повторная запись не будет выполнена.";
         }
         finally { _deliveryPending = false; }
@@ -286,12 +301,12 @@
             {
                 { item => item.Title, "Отключение банковского режима" },
                 { item => item.Message, "Очистить БИК, SWIFT, корреспондентский счёт и БИК РКЦ?" },
-                { item => item.ConfirmText, "Очистить" }, { item => item.CancelText, "Сохранить поля" }
+                { item => item.ConfirmText, "Очистить" }, { item => item.CancelText, "Отмена" }
             };
             var dialog = await Dialogs.ShowExAsync<ConfirmDialog>("Отключение банковского режима", parameters,
                 new DialogOptionsEx { DragMode = MudDialogDragMode.Simple, BackdropClick = false });
-            var confirmed = await dialog.Result is { Canceled: false };
-            _bank.SetMode(_card, false, confirmed);
+            if (await dialog.Result is { Canceled: true }) return;
+            _bank.SetMode(_card, false, true);
         }
         else _bank.SetMode(_card, value, false);
         _bankMode = value;
@@ -304,12 +319,14 @@
     {
         if (_card is null) return;
         _card.КодТерритории = value;
+        _requisitesVersion++;
         _bank.ChangeTerritory();
     }
 
-    private void ApplyRequisites(JuridicalCardForSave value)
+    private void ApplyRequisites(JuridicalRequisitesValue result)
     {
-        if (_card is null) return;
+        var value = result.Card;
+        if (_card is null || result.ContextVersion != _requisitesVersion || value.КодТерритории != _card.КодТерритории) return;
         _card.От = value.От; _card.До = value.До; _card.КодОргПравФормы = value.КодОргПравФормы;
         _card.КраткоеНазваниеРус = value.КраткоеНазваниеРус; _card.КраткоеНазваниеРусРП = value.КраткоеНазваниеРусРП;
         _card.КраткоеНазваниеЛат = value.КраткоеНазваниеЛат; _card.ПолноеНазвание = value.ПолноеНазвание;
@@ -333,7 +350,8 @@
                 string? Text(string name) => item.TryGetProperty(name, out var field) && field.ValueKind == JsonValueKind.String
                     ? field.GetString() : null;
                 var selection = new JuridicalBankSelection(Text("bik"), Text("korschet"), Text("swift"),
-                    item.TryGetProperty("swift", out _));
+                    item.TryGetProperty("swift", out _), item.TryGetProperty("bik", out _),
+                    item.TryGetProperty("korschet", out _));
                 return Task.FromResult(_bank.Apply(_card, request, _bankMode, _card.КодТерритории, selection)
                     ? ClaySelectReturnDecision.Accepted : ClaySelectReturnDecision.Stale);
             }, _lifetime.Token);
@@ -369,9 +387,16 @@
     private void RemoveResponsible(int id) => _responsibleIds = _responsibleIds.Where(item => item != id).ToArray();
     private string ResponsibleName(int id) => _responsibleNames.GetValueOrDefault(id) ?? $"#{id}";
     private async Task<string?> PrincipalAsync() => (await Auth.GetAuthenticationStateAsync()).User.Identity?.Name;
-    private static IReadOnlyList<string?> EditorFields(JuridicalCardForSave card) =>
-    [card.КодЛица.ToString(), card.Кличка, card.КодТерритории?.ToString(), card.ИНН, card.ОГРН, card.ОКПО,
-        card.БИК, card.SWIFT, card.КорСчет, card.БИКРКЦ, card.КраткоеНазваниеРус, card.КраткоеНазваниеЛат];
+    private IReadOnlyList<string?> EditorFields(JuridicalCardForSave card) =>
+    [
+        card.КодЛица.ToString(), card.КодКарточки.ToString(), card.Кличка, card.КодТерритории?.ToString(),
+        card.КодБизнесПроекта?.ToString(), card.ГосОрганизация.ToString(), card.ИНН, card.ОГРН, card.ОКПО,
+        card.БИК, card.SWIFT, card.КорСчет, card.БИКРКЦ, card.Примечание, card.Проверено.ToString(),
+        card.От?.ToString("O"), card.До?.ToString("O"), card.КодОргПравФормы?.ToString(),
+        card.КраткоеНазваниеРус, card.КраткоеНазваниеРусРП, card.КраткоеНазваниеЛат, card.ПолноеНазвание,
+        card.ОКОНХ, card.ОКВЭД, card.КПП, card.КодЖД, card.АдресЮридический, card.АдресЮридическийЛат,
+        string.Join(',', Types.SelectedIds.Order()), string.Join(',', _responsibleIds.Order())
+    ];
 
     private async Task CancelAsync()
     {

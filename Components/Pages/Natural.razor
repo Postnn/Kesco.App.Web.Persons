@@ -219,11 +219,14 @@
     [Inject(Key = "country")] private PersonFilterLookupDataSource CountryData { get; set; } = null!;
     [Inject(Key = "incorporationForm")] private PersonFilterLookupDataSource IncorporationFormData { get; set; } = null!;
     private Employee? CurrentUser { get; set; }
-    private sealed record NaturalSavedResult(int Id, string Label, int? SectionId);
+    private sealed record NaturalSavedResult(int Id, int PersonId, string Label, int? SectionId);
     private bool Creating => _card?.КодЛица == 0;
-    private bool SupportsWrite => _card?.WhatDo is SaveAction.СоздатьЛицо or SaveAction.РедактироватьЛицо
-        or SaveAction.СоздатьКарточку or SaveAction.РедактироватьКарточку &&
-        (Creating || _loadedData?.AccessLevel >= (int)PersonAccessLevel.ResponsibleForPerson);
+    private bool AllowHistoricalWrites => Config.GetValue<bool>("Persons:AllowHistoricalWrites");
+    private bool SupportsWrite => _card is not null &&
+        _card.WhatDo is SaveAction.СоздатьЛицо or SaveAction.РедактироватьЛицо
+            or SaveAction.СоздатьКарточку or SaveAction.РедактироватьКарточку &&
+        (Creating || _loadedData?.AccessLevel >= (int)PersonAccessLevel.ResponsibleForPerson) &&
+        (AllowHistoricalWrites || _card.WhatDo is SaveAction.СоздатьЛицо or SaveAction.РедактироватьЛицо);
     private bool ShowRequisites => Creating || _request?.EditCard == true;
     private bool ShowPersonData => !_request?.EditCard == true;
     private bool CanDeleteVersion => SupportsWrite && _loadedData?.CardCount > 1 &&
@@ -483,7 +486,7 @@
             return new(PersonSaveStatus.Denied, 0, [], "Validation");
         }
         var result = await PersonCompositeSaveData.SaveAsync(Persons, Users, await PrincipalAsync(),
-            CompositeRequest(null, card, employerId, typeIds, responsibleIds), token);
+            CompositeRequest(null, card, employerId, typeIds, responsibleIds), token, AllowHistoricalWrites);
         if (result.Status != PersonSaveStatus.Issues) return result;
         return await ConfirmIssuesAsync(result.Issues, token, card, employerId, typeIds, responsibleIds);
     }
@@ -514,7 +517,7 @@
         var confirmation = new PersonSaveConfirmation(card.КодЛица, snapshot,
             PersonDuplicatePolicy.Snapshot(EditorFields(card, employerId, typeIds, responsibleIds)), issues);
         return await PersonCompositeSaveData.SaveAsync(Persons, Users, await PrincipalAsync(),
-            CompositeRequest(confirmation, card, employerId, typeIds, responsibleIds), token);
+            CompositeRequest(confirmation, card, employerId, typeIds, responsibleIds), token, AllowHistoricalWrites);
     }
 
     private static PersonCompositeSaveRequest CompositeRequest(PersonSaveConfirmation? confirmation,
@@ -536,7 +539,9 @@
     {
         if (result.Status == PersonSaveStatus.Saved)
         {
-            _savedResult = new(result.NewId, _submissionLabel, _dialog?.SectionId);
+            var returnId = _card?.WhatDo == SaveAction.РедактироватьКарточку && _card.КодКарточки > 0
+                ? _card.КодКарточки : result.NewId;
+            _savedResult = new(returnId, result.NewId, _submissionLabel, _dialog?.SectionId);
             await ReturnSavedAsync(_savedResult);
             return;
         }
@@ -559,26 +564,8 @@
         try
         {
             if (saved.Id <= 0 || _dialog is null) return;
-            if (_dialog.Return == PersonReturnMode.Browse)
-            {
-                _completed = true;
-                Navigation.NavigateTo(QueryHelpers.AddQueryString(Navigation.ToAbsoluteUri("Dossier.aspx").AbsoluteUri, "id", saved.Id.ToString()));
-                return;
-            }
-            var clayValue = _dialog.ReturnFormat == "items"
-                ? new[] { new { value = saved.Id, label = saved.Label, sectionId = saved.SectionId } }
-                : null;
-            var sent = _dialog.Return switch
-            {
-                PersonReturnMode.Clay when clayValue is not null => await JS.InvokeAsync<bool>(
-                    "claySelectAdvancedSearch.returnValue", _lifetime.Token, _requestId, clayValue),
-                PersonReturnMode.Clay => await JS.InvokeAsync<bool>("claySelectAdvancedSearch.returnValue", _lifetime.Token,
-                    _requestId, saved.Id),
-                PersonReturnMode.Mvc => await ClayDialogResult.ReturnAsync(JS, Navigation, Config,
-                    new[] { new { value = saved.Id.ToString(), label = saved.Label, sectionId = saved.SectionId } }, false),
-                _ => await ClayDialogResult.ReturnAsync(JS, Navigation, Config,
-                    PersonDialogResult.LegacyText(new PersonChoice(saved.Id, saved.Label)), false)
-            };
+            var sent = await PersonEditorResult.ReturnAsync(JS, Navigation, Config, _dialog, _requestId,
+                saved.Id, saved.PersonId, saved.Label, saved.SectionId, _lifetime.Token);
             if (sent) _completed = true;
             else _error = "Лицо сохранено, но результат не передан. Повторите возврат: повторная запись не будет выполнена.";
         }
@@ -757,6 +744,11 @@
             return;
         }
         if (!CanDeleteVersion || _busy || _saveUncertain || _card is null || _disposed) return;
+        if (_dialog is not null && _dialog.Return != PersonReturnMode.Browse && !_dialog.CanDeliver)
+        {
+            _error = _dialog.DeliveryError;
+            return;
+        }
         _busy = true;
         _error = null;
         try
@@ -772,13 +764,13 @@
                 new DialogOptionsEx { DragMode = MudDialogDragMode.Simple, BackdropClick = false });
             if ((await dialog.Result).Canceled || _disposed) return;
             var result = await NaturalPersonData.DeleteAsync(Persons, Users, await PrincipalAsync(),
-                _card.КодКарточки, _card.КодЛица, _lifetime.Token);
+                _card.КодКарточки, _card.КодЛица, _lifetime.Token, AllowHistoricalWrites);
             if (result.Status != PersonSaveStatus.Saved)
             {
                 _error = "Версия не удалена: она отсутствует, принадлежит другому лицу, стала последней или недоступна для записи.";
                 return;
             }
-            _savedResult = new(result.NewId, _card.Кличка ?? "", _dialog?.SectionId);
+            _savedResult = new(_card.КодКарточки, result.NewId, _card.Кличка ?? "", _dialog?.SectionId);
             await ReturnSavedAsync(_savedResult);
         }
         catch (SqlException)

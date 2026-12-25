@@ -424,6 +424,7 @@ else
     private NaturalOpen? _naturalOpen;
     private PersonAccessSnapshot? _access;
     private bool _verificationPending;
+    private bool _verificationUncertain;
     private bool _readSucceeded;
     private IReadOnlyList<PersonMenuItem> _items = [];
 
@@ -474,6 +475,7 @@ else
         _showReload = false;
         _access = null;
         _verificationPending = false;
+        _verificationUncertain = false;
         _readSucceeded = false;
         _loading = true;
         _loadPending = true;
@@ -622,13 +624,21 @@ else
 
     private async Task ToggleVerificationAsync()
     {
-        if (_verificationPending || _access is not { } access || !PersonAccessPolicy.CanCheckPerson(access.Level)) return;
+        if (_verificationPending || _verificationUncertain || _access is not { } access ||
+            !PersonAccessPolicy.CanCheckPerson(access.Level)) return;
         _verificationPending = true;
         try
         {
             var login = (await Auth.GetAuthenticationStateAsync()).User.Identity?.Name;
             var result = await PersonVerificationData.SaveAsync(Persons, Users, login, PersonId, PersonType,
                 access.Verified, !access.Verified, _lifetime.Token);
+            if (result.Status == PersonSaveStatus.Issues)
+            {
+                var decision = await ConfirmVerificationIssuesAsync(result.Issues, access);
+                if (decision is null) return;
+                result = await PersonVerificationData.SaveAsync(Persons, Users, login, PersonId, PersonType,
+                    access.Verified, !access.Verified, _lifetime.Token, decision);
+            }
             if (result.Status == PersonSaveStatus.Saved)
             {
                 await ReloadAsync();
@@ -637,12 +647,13 @@ else
             Snackbar.Add(result.Status switch
             {
                 PersonSaveStatus.Conflict => "Состояние проверки уже изменилось. Обновите досье.",
-                PersonSaveStatus.Issues => "Найдены совпадения. Состояние проверки не изменено.",
+                PersonSaveStatus.Issues => "Совпадения не подтверждены. Состояние проверки не изменено.",
                 _ => "Проверка лица недоступна или отклонена."
             }, Severity.Warning);
         }
         catch (PersonSaveUnknownOutcomeException)
         {
+            _verificationUncertain = true;
             Snackbar.Add("Исход изменения проверки неизвестен. Не повторяйте команду до обновления досье.", Severity.Warning);
         }
         catch (SqlException)
@@ -650,6 +661,24 @@ else
             Snackbar.Add("Не удалось изменить проверку лица. Подробности ошибки приведены выше.", Severity.Error);
         }
         finally { _verificationPending = false; }
+    }
+
+    private async Task<PersonSaveConfirmation?> ConfirmVerificationIssuesAsync(IReadOnlyList<PersonSaveIssue> issues,
+        PersonAccessSnapshot access)
+    {
+        var fields = new string?[] { PersonId.ToString(), PersonType.ToString(), access.Verified.ToString(), (!access.Verified).ToString() };
+        var snapshot = PersonDuplicatePolicy.Snapshot(fields);
+        var parameters = new DialogParameters<PersonDuplicatesDialog>
+        {
+            { item => item.Issues, issues }, { item => item.CurrentUser, CurrentUser },
+            { item => item.TargetPersonId, PersonId }, { item => item.WriteGranted, true },
+            { item => item.EditorFields, fields }, { item => item.DataSnapshot, snapshot }
+        };
+        var dialog = await Dialogs.ShowExAsync<PersonDuplicatesDialog>("Совпадения при проверке лица", parameters,
+            new DialogOptionsEx { DragMode = MudDialogDragMode.Simple, BackdropClick = false });
+        if (await dialog.Result is not { Canceled: false, Data: PersonDuplicateDecision decision } ||
+            decision.Outcome != PersonDuplicateOutcome.Confirmed || decision.PersonId != PersonId) return null;
+        return new(PersonId, snapshot, snapshot, issues);
     }
 
     private async Task<bool> ReloadCoreAsync()
@@ -960,9 +989,7 @@ else
     private bool CanReadCurrent(int sectionId) => _readSucceeded && _states.SingleOrDefault(item => item.Data.Definition.Id == sectionId)
         is { Available: true, AccessLevel: > PersonAccessLevel.None };
 
-    private string? EmployeeLink(int employeeId) => string.IsNullOrWhiteSpace(Config["URI_user_form"])
-        ? null
-        : QueryHelpers.AddQueryString(Config["URI_user_form"]!, "id", employeeId.ToString());
+    private string? EmployeeLink(int employeeId) => PersonUsersLink.EmployeeUrl(Config, employeeId);
 
     private bool CanEditResponsible(int sectionId) => _readSucceeded && _states.SingleOrDefault(item => item.Data.Definition.Id == sectionId)
         is { Available: true, AccessLevel: >= PersonAccessLevel.ResponsibleForPerson };

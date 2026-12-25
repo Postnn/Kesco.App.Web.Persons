@@ -1,4 +1,5 @@
 using System.Globalization;
+using Clayzor.Lib.Entities.Persons;
 using Clayzor.Lib.Web.Controls.Services;
 
 namespace Kesco.App.Web.Persons.Services;
@@ -46,3 +47,6 @@ public sealed record JuridicalRequisitesRequest(int CardId, int? PersonId, int? 
         return new(card, person == 0 ? null : person, Id("areaid") is var area && area > 0 ? area : null, type);
     }
 }
+
+/// <summary>Принятые вложенные реквизиты с поколением территории и карточки родителя.</summary>
+public sealed record JuridicalRequisitesValue(JuridicalCardForSave Card, long ContextVersion);
