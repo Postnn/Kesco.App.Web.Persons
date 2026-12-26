@@ -44,8 +44,16 @@ public static class PersonSoapAdapter
                 "Search" or "SearchBIK" or "SearchSWIFT" => ["searchText", "searchParams"],
                 "GetCaption" => ["id"],
                 "GetPersonID" => [],
+                "GetFullName" or "GetInfo" => ["id", "date"],
+                "GetType" or "GetInn" or "GetContactInfo" or "RW_GetCaption" or "RW_GetFormatCaption" => ["id"],
+                "GetContactTypes" => [],
+                "RW_Search" => ["searchText", "searchParams"],
+                "IsCountryInCustomUnion" => ["idCountry"],
+                "Contact" => ["АдресИндекс", "АдресОбласть", "АдресГород", "Адрес", "КодСтраны"],
                 _ => throw new FormatException()
             };
+            if (method is "GetFullName" or "GetInfo" && inputs.Length == 1)
+                inputs = [inputs[0], new XElement(Ns + "date")];
             if (!inputs.Select(x => x.Name).SequenceEqual(names.Select(n => Ns + n)) ||
                 inputs.Any(x => x.HasElements)) return Fault(true);
 
@@ -60,6 +68,43 @@ public static class PersonSoapAdapter
                     break;
                 case "GetPersonID":
                     Add(await PersonSoapData.DocumentPersonAsync(documents, actor, token));
+                    break;
+                case "GetFullName":
+                    Add(await PersonSoapData.FullNameAsync(persons, actor, (int)inputs[0], Day(inputs[1].Value), token));
+                    break;
+                case "GetType":
+                    Add(await PersonSoapData.TypeAsync(persons, actor, (int)inputs[0], token));
+                    break;
+                case "GetInn":
+                    Add(await PersonSoapData.InnAsync(persons, actor, (int)inputs[0], token));
+                    break;
+                case "GetInfo":
+                    var info = await PersonSoapData.InfoAsync(persons, actor, (int)inputs[0], Day(inputs[1].Value), token);
+                    result.Add(new XElement(Ns + "fullName", info.FullName), new XElement(Ns + "inn", info.Inn),
+                        new XElement(Ns + "corAccount", info.CorAccount), new XElement(Ns + "bik", info.Bik),
+                        new XElement(Ns + "bProject", info.BProject), new XElement(Ns + "kpp", info.Kpp),
+                        new XElement(Ns + "jAddress", info.JAddress));
+                    break;
+                case "GetContactInfo":
+                    var contacts = await PersonSoapData.ContactsAsync(persons, actor, (int)inputs[0], token);
+                    result.Add(new XElement(Ns + "workPhones", contacts.Phones), new XElement(Ns + "postAddress", contacts.Address));
+                    break;
+                case "GetContactTypes":
+                    Add(await PersonSoapData.ContactTypesAsync(persons, actor, token));
+                    break;
+                case "RW_GetCaption":
+                case "RW_GetFormatCaption":
+                    Add(await PersonSoapData.RailCaptionAsync(persons, actor, (int)inputs[0], method == "RW_GetFormatCaption", token));
+                    break;
+                case "RW_Search":
+                    Add(await PersonSoapSearch.RailAsync(persons, actor, inputs[0].Value, inputs[1].Value, token));
+                    break;
+                case "IsCountryInCustomUnion":
+                    Add(await PersonSoapData.UnionCountAsync(persons, actor, (int)inputs[0], token));
+                    break;
+                case "Contact":
+                    Add(await PersonSoapData.AddressAsync(persons, actor, inputs[0].Value, inputs[1].Value,
+                        inputs[2].Value, inputs[3].Value, (int)inputs[4], token));
                     break;
                 case "Search":
                     Add(await PersonSoapSearch.SearchAsync(persons, actor, inputs[0].Value, inputs[1].Value, token));
@@ -78,6 +123,10 @@ public static class PersonSoapAdapter
         catch (Exception error) when (error is XmlException or FormatException or OverflowException) { return Fault(true); }
         catch (Exception) { return Fault(false); }
     }
+
+    private static DateTime Day(string input) => string.IsNullOrWhiteSpace(input) ? DateTime.Today :
+        DateTime.ParseExact(input.Trim(), ["yyyyMMdd", "yyyy-MM-dd", "dd.MM.yyyy", "d.M.yyyy"],
+            System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None);
 
     private static IResult Fault(bool client) => Envelope(new XElement(Soap + "Fault",
         new XElement("faultcode", client ? "soap:Client" : "soap:Server"),
