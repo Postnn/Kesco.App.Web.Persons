@@ -12,6 +12,7 @@
 @using Microsoft.AspNetCore.WebUtilities
 @using Microsoft.Data.SqlClient
 @implements IDisposable
+@using Microsoft.AspNetCore.Components.Routing
 @inject NavigationManager Navigation
 @inject AuthenticationStateProvider Auth
 @inject IJSRuntime JS
@@ -22,19 +23,28 @@
 @inject PersonSaveOperationSession SaveSession
 
 <PageTitle>@Title</PageTitle>
-<ClayPageHeader Title="@Title" />
+<NavigationLock ConfirmExternalNavigation="@(EditorChanged && _savedResult is null)" OnBeforeInternalNavigation="BeforeNavigationAsync" />
+<ClayPageHeader HasMenu="true" Title="@Title" />
 <ClayEntityForm Loading="_busy" LoadingText="Загрузка юридического лица…">
     <Toolbar>
-        <ClayToolbar>
-            <ClayToolbarButton Options="_accept" Disabled="_busy || !_ready || !CanWrite" OnClick="SaveAsync" />
-            <ClayToolbarButton Options="_cancel" Disabled="_busy" OnClick="CancelAsync" />
-        </ClayToolbar>
+        <ClayEditorToolbar @key="_operationVersion" Modified="EditorChanged" IsNew="@(Creating)"
+                           SaveBlocked="@(_busy || !_ready || _deliveryPending || _saveUncertain || _savedResult is not null || _nestedDraft is not null || !CanWrite)"
+                           ResetBlocked="@(_busy || _deliveryPending || _saveUncertain)"
+                           SaveAsync="WriteFromToolbarAsync" OnSavedClose="CompleteEditorAsync" OnDiscardClose="DiscardEditorAsync"
+                           OnReload="ReloadEditorAsync" OnRefreshNotifications="RefreshNotifications" ReadStateAsync="ReadEditorStateAsync">
+            <BeforeRefresh>
+                @if (_savedResult is not null)
+                {
+                    <ClayToolbarButton Options="_retryDelivery" Disabled="@(_deliveryPending || _busy)" OnClick="CompleteEditorAsync" />
+                }
+            </BeforeRefresh>
+        </ClayEditorToolbar>
     </Toolbar>
     <ChildContent>
         @if (_error is not null) { <ClayAlert Severity="Severity.Warning" Message="@_error" /> }
         @if (_ready && _card is not null)
         {
-            <ClayEditorFocusScope Label="Поля юридического лица" Ready="_ready" Inert="_busy || !CanWrite">
+            <ClayEditorFocusScope Label="Поля юридического лица" Ready="_ready" Inert="_busy || !CanWrite || _saveUncertain || _savedResult is not null">
                 <ClayTextBox Value="@_card.Кличка" ValueChanged="value => _card.Кличка = value" Options="_nickname" />
                 <ClaySelect TItem="PersonFilterLookup" TValue="int?" DataSource="CountryData"
                     ValueSelector="@(item => (int?)item.Id)" TextSelector="@(item => item.Name)"
@@ -66,8 +76,10 @@
                 {
                     <MudButton @ref="_requisitesButton" aria-label="Перейти к реквизитам"
                                StartIcon="@Icons.Material.Filled.Edit" OnClick="FocusRequisitesAsync">Реквизиты</MudButton>
-                    <Requisites @ref="_nested" @key="_requisitesReset" Embedded="true" InitialCard="_card" ContextVersion="_requisitesVersion"
-                                AvailableForms="_forms" OnAccepted="ApplyRequisites" OnCanceled="ResetRequisites" />
+                    <CascadingValue Name="EntityFormActions" Value="@EmptyActions" IsFixed="true">
+                        <Requisites @ref="_nested" @key="_requisitesReset" Embedded="true" InitialCard="_card" ContextVersion="_requisitesVersion"
+                                AvailableForms="_forms" OnAccepted="ApplyRequisites" OnCanceled="ResetRequisites" OnDraftChanged="RequisitesChanged" />
+                    </CascadingValue>
                     <ClayField Options="_typesField">
                         <div>
                             <ClayButton Icon="@Icons.Material.Filled.Add" Text="Добавить типы лиц" OnClick="OpenTypesAsync" />
@@ -93,9 +105,80 @@
 </ClayEntityForm>
 
 @code {
+    private readonly PersonEditorCycle _cycle = new();
+    private readonly ClayToolbarButtonOptions _retryDelivery = new() { Text = "Повторить возврат", Icon = Icons.Material.Filled.Send };
+    private string EditorFingerprint => PersonDuplicatePolicy.Snapshot(EditorFields(_card!)) + _bankMode;
+    private static readonly RenderFragment EmptyActions = _ => { };
+    private string? _nestedDraft;
+    private void RequisitesChanged((long Context, string? Snapshot) draft)
+    {
+        if (!_disposed && draft.Context == _requisitesVersion) _nestedDraft = draft.Snapshot;
+    }
+    private bool EditorChanged => _ready && (_cycle.Changed(EditorFingerprint + _nestedDraft) || _nestedDraft is not null);
+    private Task<ClayEditorState?> ReadEditorStateAsync() =>
+        _cycle.StateAsync(_disposed || _busy || _deliveryPending, EditorChanged || _saveUncertain, _operationVersion);
+
+    private Task<bool> WriteFromToolbarAsync()
+    {
+        var version = _operationVersion;
+        return _cycle.WriteAsync(SaveAsync, () => !_disposed && version == _operationVersion && _savedResult is not null,
+            () => _disposed ? Task.CompletedTask : InvokeAsync(StateHasChanged));
+    }
+
+    private Task CompleteEditorAsync() => _savedResult is { } saved ? ReturnSavedAsync(saved) : Task.CompletedTask;
+
+    private async Task ReloadEditorAsync()
+    {
+        if (_busy || _deliveryPending || _disposed || _saveUncertain) return;
+        if (_savedResult is { } result && Creating)
+        {
+            var url = Navigation.GetUriWithQueryParameter("personID", result.Id);
+            var version = _operationVersion;
+            Navigation.NavigateTo(url, replace: true);
+            if (!_disposed && version == _operationVersion && Navigation.Uri == url)
+            {
+                OnParametersSet();
+                await InvokeAsync(StateHasChanged);
+            }
+            return;
+        }
+        _sourceAddress = null;
+        OnParametersSet();
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private void RefreshNotifications()
+    {
+        if (_busy || _deliveryPending || _disposed || _saveUncertain) return;
+        if (_card is null) return;
+        if (_nestedDraft is not null)
+        {
+            _error = "Примите или отмените изменения вложенных реквизитов.";
+            return;
+        }
+        var errors = JuridicalBankSession.Validate(_card, Creating, Types.SelectedIds.Count, _responsibleIds.Length);
+        _error = errors.Count == 0 ? null : string.Join(" ", errors);
+    }
+
+    private async Task BeforeNavigationAsync(LocationChangingContext context)
+    {
+        if (_savedResult is not null || !EditorChanged) return;
+        if (_busy || !await _cycle.AllowNavigationAsync(Dialogs, ReadEditorStateAsync)) context.PreventNavigation();
+    }
+
+    private async Task DiscardEditorAsync()
+    {
+        if (_disposed || _busy || _deliveryPending) return;
+        if (_savedResult is not null || _saveUncertain)
+        {
+            await JS.InvokeVoidAsync("window.close");
+            return;
+        }
+        await CancelAsync();
+    }
+
+
     private readonly CancellationTokenSource _lifetime = new();
-    private readonly ClayToolbarButtonOptions _accept = new() { Text = "ОК", Icon = Icons.Material.Filled.Check, Color = Color.Primary, Variant = Variant.Filled };
-    private readonly ClayToolbarButtonOptions _cancel = new() { Text = "Отмена", Icon = Icons.Material.Filled.Cancel };
     private readonly ClayTextBoxOptions _nickname = new() { Label = "Псевдоним", Required = true, MaxLength = 50, Immediate = true };
     private readonly ClaySelectOptions _country = new() { Label = "Страна регистрации" };
     private readonly ClaySelectOptions _project = new() { Label = "Бизнес-проект" };
@@ -158,6 +241,8 @@
         _sourceAddress = Navigation.Uri;
         _operationVersion++;
         _returnFocus = false;
+        _nestedDraft = null;
+        _deliveryPending = false;
         _saveOwner.Cancel();
         _saveOwner.Dispose();
         _saveOwner = new();
@@ -225,6 +310,7 @@
             _forms = forms;
             _requisitesVersion++;
             _ready = true;
+            _cycle.Loaded(EditorFingerprint);
         }
         catch (Exception) when (_disposed || version != _operationVersion) { }
         catch (SqlException) { _error = "Не удалось загрузить юридическое лицо. Подробности ошибки приведены выше."; }
@@ -234,7 +320,7 @@
     private async Task SaveAsync()
     {
         if (_savedResult is { } saved) { await ReturnSavedAsync(saved); return; }
-        if (_busy || !_ready || _card is null || !CanWrite || _saveUncertain) return;
+        if (_busy || !_ready || _card is null || !CanWrite || _saveUncertain || _nestedDraft is not null) return;
         var version = _operationVersion;
         _selectionVersion++;
         Types.CancelChoice();
@@ -325,15 +411,20 @@
 
     private async Task ReturnSavedAsync(JuridicalSavedResult saved)
     {
-        if (_deliveryPending || _dialog is null) return;
+        if (_cycle.Saving || _deliveryPending || _dialog is null) return;
+        var version = _operationVersion;
         _deliveryPending = true;
         try
         {
             var sent = await PersonEditorResult.ReturnAsync(JS, Navigation, Config, _dialog, _requestId,
                 saved.Id, saved.Id, saved.Label, saved.SectionId, _lifetime.Token);
-            if (!sent) _error = "Лицо сохранено, но результат не передан. Повторная запись не будет выполнена.";
+            if (!sent && !_disposed && version == _operationVersion) _error = "Лицо сохранено, но результат не передан. Повторная запись не будет выполнена.";
         }
-        finally { _deliveryPending = false; }
+        catch (JSException)
+        {
+            if (!_disposed && version == _operationVersion) _error = "Запись сохранена. Повторите только возврат.";
+        }
+        finally { if (version == _operationVersion) _deliveryPending = false; }
     }
 
     private async Task ChangeBankMode(bool value)
@@ -370,6 +461,8 @@
 
     private void ResetRequisites()
     {
+        _nestedDraft = null;
+        _requisitesVersion++;
         _returnFocus = true;
         _requisitesReset++;
     }
@@ -378,6 +471,7 @@
     {
         var value = result.Card;
         if (_card is null || result.ContextVersion != _requisitesVersion || value.КодТерритории != _card.КодТерритории) return;
+        _nestedDraft = null;
         _returnFocus = true;
         _card.От = value.От; _card.До = value.До; _card.КодОргПравФормы = value.КодОргПравФормы;
         _card.КраткоеНазваниеРус = value.КраткоеНазваниеРус; _card.КраткоеНазваниеРусРП = value.КраткоеНазваниеРусРП;

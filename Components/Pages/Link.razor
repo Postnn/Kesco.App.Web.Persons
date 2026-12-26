@@ -19,17 +19,28 @@
 @inject ClaySelectAdvancedSearchService AdvancedSearch
 
 <PageTitle>Связь лица</PageTitle>
-<ClayPageHeader Title="Связь лица" />
-<NavigationLock ConfirmExternalNavigation="Modified" OnBeforeInternalNavigation="BeforeNavigationAsync" />
-<EditForm Model="_formModel" OnSubmit="@(async _ => await SaveAsync())">
+<ClayPageHeader HasMenu="true" Title="Связь лица" />
+<NavigationLock ConfirmExternalNavigation="@(Modified && _savedResult is null)" OnBeforeInternalNavigation="BeforeNavigationAsync" />
+<EditForm Model="_formModel" OnSubmit="@(async _ => { if (EditorChanged) await SaveAsync(); })">
     <ClayEntityForm Loading="_busy" LoadingText="@(_loaded ? "Сохранение связи…" : "Загрузка связи…")"
                     Changed="@(_original is not null ? new ClayChangeInfo(_original.ChangedBy, null, _original.ChangedAt) : null)">
         <Toolbar>
-            <ClayToolbar>
-                <ClayToolbarButton Options="_accept" Disabled="_busy || !_ready" OnClick="SaveAsync" />
-                <ClayToolbarButton Options="_delete" Disabled="_busy || !_ready || _request?.Id <= 0" OnClick="DeleteAsync" />
-                <ClayToolbarButton Options="_cancel" Disabled="_busy" OnClick="CancelAsync" />
-            </ClayToolbar>
+            <ClayEditorToolbar @key="_version" Modified="EditorChanged" IsNew="@(_request?.Id == 0)"
+                               SaveBlocked="@(_busy || !_ready || _deliveryPending || _saveUncertain || _savedResult is not null || _completed)"
+                               ResetBlocked="@(_busy || _deliveryPending || _saveUncertain)"
+                               SaveAsync="WriteFromToolbarAsync" OnSavedClose="CompleteEditorAsync" OnDiscardClose="DiscardEditorAsync"
+                               OnReload="ReloadEditorAsync" OnRefreshNotifications="RefreshNotifications" ReadStateAsync="ReadEditorStateAsync">
+                <BeforeRefresh>
+                    @if (_savedResult is not null && !_completed)
+                    {
+                        <ClayToolbarButton Options="_retryDelivery" Disabled="@(_deliveryPending || _busy)" OnClick="CompleteEditorAsync" />
+                    }
+                    @if (_request?.Id > 0 && _savedResult is null)
+                    {
+                        <ClayToolbarButton Options="_delete" Disabled="@(_busy || !_ready || _deliveryPending || _saveUncertain)" OnClick="DeleteAsync" />
+                    }
+                </BeforeRefresh>
+            </ClayEditorToolbar>
         </Toolbar>
         <ChildContent>
             @if (_error is not null)
@@ -38,13 +49,13 @@
             }
             @if (_ready && _request is not null && CurrentType is not null)
             {
-                <ClayEditorFocusScope @key="_focusVersion" Label="Поля связи лица" Ready="_ready" Inert="_busy">
+                <ClayEditorFocusScope @key="_focusVersion" Label="Поля связи лица" Ready="_ready" Inert="_busy || _saveUncertain || _savedResult is not null">
                     <ClayDropDownList TItem="PersonLinkTypeOption" TValue="int?" Items="_types"
                                       ValueSelector="@(item => (int?)item.Id)" TextSelector="@(item => $"{item.ParentName} — {item.ChildName}")"
                                       Value="_typeId" ValueChanged="ChangeType" Options="_typeOptions" />
                     <div class="d-flex flex-wrap gap-3">
-                        <ClayDatePicker Value="_from" ValueChanged="value => _from = value" Options="_fromOptions" />
-                        <ClayDatePicker Value="_to" ValueChanged="value => _to = value" Options="_toOptions" />
+                        <ClayConfirmedDateInput @ref="_fromDate" Date="_from" DateChanged="value => _from = value" Label="С" Editable="true" Clearable="true" Variant="Variant.Outlined" />
+                        <ClayConfirmedDateInput @ref="_toDate" Date="_to" DateChanged="value => _to = value" Label="По" Editable="true" Clearable="true" Variant="Variant.Outlined" />
                     </div>
                     <ClaySelect TItem="PersonLookup" TValue="int?" DataSource="_parentSource"
                                 SelectedItem="_parentItem" SelectedItemChanged="ParentItemChanged"
@@ -71,14 +82,80 @@
 </EditForm>
 
 @code {
+    private readonly PersonEditorCycle _cycle = new();
+    private readonly ClayToolbarButtonOptions _retryDelivery = new() { Text = "Повторить возврат", Icon = Icons.Material.Filled.Send };
+    private string EditorFingerprint => System.Text.Json.JsonSerializer.Serialize(CurrentSnapshot());
+    private bool EditorChanged => _ready && (_cycle.Changed(EditorFingerprint) || InvalidDate);
+    private Task<ClayEditorState?> ReadEditorStateAsync() =>
+        _cycle.StateAsync(_disposed || _busy || _deliveryPending, EditorChanged || _saveUncertain, _version);
+
+    private Task<bool> WriteFromToolbarAsync()
+    {
+        var version = _version;
+        return _cycle.WriteAsync(SaveAsync, () => !_disposed && version == _version && _savedResult is not null,
+            () => _disposed ? Task.CompletedTask : InvokeAsync(StateHasChanged));
+    }
+
+    private Task CompleteEditorAsync() => _savedResult is { } saved ? ReturnSavedAsync(saved) : Task.CompletedTask;
+
+    private async Task ReloadEditorAsync()
+    {
+        if (_busy || _deliveryPending || _disposed || _saveUncertain) return;
+        if (_savedResult is { } result && _request?.Id == 0)
+        {
+            var url = Navigation.GetUriWithQueryParameters(new Dictionary<string, object?>
+            {
+                ["id"] = result.Id, ["PersonLinkParent"] = null, ["PersonLinkChild"] = null, ["PersonLinkType"] = null
+            });
+            var version = _version;
+            Navigation.NavigateTo(url, replace: true);
+            if (!_disposed && version == _version && Navigation.Uri == url)
+            {
+                OnParametersSet();
+                await InvokeAsync(StateHasChanged);
+            }
+            return;
+        }
+        _savedResult = null;
+        if (_request?.Id == 0 && _baseline is not null)
+        {
+            ApplySnapshot(_baseline);
+            _error = null;
+            _focusVersion++;
+            _cycle.Loaded(EditorFingerprint);
+            return;
+        }
+        await LoadAsync();
+    }
+
+    private void RefreshNotifications()
+    {
+        if (_busy || _deliveryPending || _disposed || _saveUncertain) return;
+        _error = InvalidDate ? "Исправьте ошибки в датах." : _typeId is null || _parentId <= 0 || _childId <= 0 ? "Укажите тип связи и обе стороны." :
+            _from.HasValue && _to.HasValue && _from.Value.Date >= _to.Value.Date ? "Дата начала должна быть меньше даты окончания." :
+            _to?.Date == DateTime.MaxValue.Date ? "Дата окончания вне допустимого диапазона." :
+            _description.Length > 300 ? "Описание не должно превышать 300 символов." : null;
+    }
+
+    private async Task DiscardEditorAsync()
+    {
+        if (_disposed || _busy || _deliveryPending) return;
+        if (_savedResult is not null || _saveUncertain)
+        {
+            await JS.InvokeVoidAsync("window.close");
+            return;
+        }
+        await CloseWithoutSavingAsync();
+    }
+
+
     private readonly object _formModel = new();
     private readonly CancellationTokenSource _lifetime = new();
-    private readonly ClayToolbarButtonOptions _accept = new() { Text = "ОК", Icon = Icons.Material.Filled.Check, Color = Color.Primary, Variant = Variant.Filled };
     private readonly ClayToolbarButtonOptions _delete = new() { Text = "Удалить", Icon = Icons.Material.Filled.Delete };
-    private readonly ClayToolbarButtonOptions _cancel = new() { Text = "Отмена", Icon = Icons.Material.Filled.Cancel };
     private readonly ClayDropDownListOptions _typeOptions = new() { Label = "Тип связи", Required = true };
-    private readonly ClayDatePickerOptions _fromOptions = new() { Label = "С" };
-    private readonly ClayDatePickerOptions _toOptions = new() { Label = "По" };
+    private ClayConfirmedDateInput _fromDate = null!;
+    private ClayConfirmedDateInput _toDate = null!;
+    private bool InvalidDate => _fromDate?.HasErrors == true || _toDate?.HasErrors == true;
     private readonly ClayTextAreaOptions _descriptionOptions = new() { Label = "Описание", Lines = 2, MaxLength = 300, Immediate = true };
     private readonly ClayFieldOptions _parameterField = new() { Label = "Право подписи" };
     private readonly ClayRadioGroupOptions _parameterOptions = new();
@@ -116,6 +193,7 @@
     private bool _deliveryPending;
     private LinkSavedResult? _savedResult;
     private int _version;
+    private long _selectionVersion;
     private CancellationTokenSource _editLifetime = new();
     private int _focusVersion;
 
@@ -126,7 +204,7 @@
     private PersonLinkTypeOption? CurrentType => _types.SingleOrDefault(item => (int)item.Id == _typeId);
     private bool FixedParent => _request?.FixedParent == true;
     private int FixedPersonId => _request?.Id > 0 ? _baseline!.ChildId : FixedParent ? _request!.ParentId!.Value : _request!.ChildId!.Value;
-    private bool Modified => _baseline is not null && CurrentSnapshot() != _baseline;
+    private bool Modified => EditorChanged;
 
     /// <inheritdoc />
     protected override void OnParametersSet()
@@ -136,6 +214,7 @@
         _editLifetime = new();
         _pending?.Cancel();
         _version++;
+        _fromDate = _toDate = null!;
         _request = null;
         _dialog = null;
         _original = null;
@@ -206,6 +285,7 @@
             ApplySnapshot(loaded.Link);
             _loaded = true;
             _ready = true;
+            _cycle.Loaded(EditorFingerprint);
             _focusVersion++;
         }
         catch (OperationCanceledException) when (version != _version || _lifetime.IsCancellationRequested) { }
@@ -318,6 +398,11 @@
             _error = "Укажите тип связи и обе стороны.";
             return;
         }
+        if (InvalidDate || _to?.Date == DateTime.MaxValue.Date)
+        {
+            _error = "Исправьте ошибки в датах.";
+            return;
+        }
         if (_from.HasValue && _to.HasValue && _from.Value.Date >= _to.Value.Date)
         {
             _error = "Дата начала должна быть меньше даты окончания.";
@@ -328,7 +413,9 @@
             _error = "Описание не должно превышать 300 символов.";
             return;
         }
+        _selectionVersion++;
         var version = _version;
+        var label = $"{_parentItem?.Name} / {_childItem?.Name}";
         _busy = true;
         _error = null;
         try
@@ -341,7 +428,7 @@
             if (_disposed || version != _version) return;
             if (result.Status is PersonLinkWriteStatus.Saved or PersonLinkWriteStatus.NoChanges)
             {
-                _savedResult = new(result.LinkId, $"{_parentItem?.Name} / {_childItem?.Name}");
+                _savedResult = new(result.LinkId, label);
                 await ReturnSavedAsync(_savedResult);
             }
             else
@@ -365,12 +452,8 @@
 
     private async Task DeleteAsync()
     {
-        if (_savedResult is { } saved)
-        {
-            await ReturnSavedAsync(saved);
-            return;
-        }
-        if (_saveUncertain || _busy || !_ready || _request?.Id <= 0 || _original is null || _dialog is null || _disposed) return;
+        if (_savedResult is not null) return;
+        if (_saveUncertain || _busy || !_ready || _request is not { Id: > 0 } || _original is null || _dialog is null || _disposed) return;
         if (_dialog.Return != PersonReturnMode.Browse && !_dialog.CanDeliver)
         {
             _error = _dialog.DeliveryError;
@@ -390,7 +473,7 @@
             };
             var dialog = await Dialogs.ShowExAsync<ConfirmDialog>("Удаление связи", parameters,
                 new DialogOptionsEx { DragMode = MudDialogDragMode.Simple, BackdropClick = false });
-            if ((await dialog.Result).Canceled || _disposed || version != _version) return;
+            if (await dialog.Result is not { Canceled: false, Data: true } || _disposed || version != _version) return;
             var login = (await Auth.GetAuthenticationStateAsync()).User.Identity?.Name;
             if (_disposed || version != _version) return;
             var result = await PersonLinkData.DeleteAsync(Persons, Users, login,
@@ -421,7 +504,7 @@
 
     private async Task ReturnSavedAsync(LinkSavedResult saved)
     {
-        if (_deliveryPending || _completed || _disposed) return;
+        if (_cycle.Saving || _deliveryPending || _completed || _disposed) return;
         var version = _version;
         _deliveryPending = true;
         try
@@ -461,26 +544,6 @@
         }
     }
 
-    private async Task CancelAsync()
-    {
-        if (_busy || _deliveryPending || _cancelPending || _disposed) return;
-        var choice = Modified ? await CancelChoiceAsync(true) : ClayEditorCancelChoice.CloseWithoutSaving;
-        if (choice == ClayEditorCancelChoice.Continue) return;
-        if (choice == ClayEditorCancelChoice.ResetAndStay)
-        {
-            _savedResult = null;
-            if (_request?.Id == 0 && _baseline is not null)
-            {
-                ApplySnapshot(_baseline);
-                _error = null;
-                _focusVersion++;
-            }
-            else await LoadAsync();
-            return;
-        }
-        await CloseWithoutSavingAsync();
-    }
-
     private async Task<ClayEditorCancelChoice> CancelChoiceAsync(bool allowReset)
     {
         if (_cancelPending) return ClayEditorCancelChoice.Continue;
@@ -517,7 +580,7 @@
 
     private async Task BeforeNavigationAsync(LocationChangingContext context)
     {
-        if (_completed || !Modified) return;
+        if (_completed || _savedResult is not null || !EditorChanged) return;
         if (_busy || await CancelChoiceAsync(false) != ClayEditorCancelChoice.CloseWithoutSaving)
             context.PreventNavigation();
     }
@@ -535,7 +598,9 @@
         var expectedType = _typeId;
         var source = parent ? _parentSource : _childSource;
         var version = _version;
-        bool Current() => !_disposed && version == _version && expectedType == _typeId &&
+        var selection = ++_selectionVersion;
+        bool Current() => !_disposed && !_busy && _savedResult is null && selection == _selectionVersion &&
+            version == _version && expectedType == _typeId &&
             ReferenceEquals(source, parent ? _parentSource : _childSource);
         var personType = parent ? type.ParentType : type.ChildType;
         var url = Navigation.ToAbsoluteUri("Search.aspx").AbsoluteUri;

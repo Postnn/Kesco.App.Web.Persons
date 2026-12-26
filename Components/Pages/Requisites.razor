@@ -9,6 +9,7 @@
 @using Kesco.App.Web.Persons.Services
 @using Microsoft.Data.SqlClient
 @implements IDisposable
+@using Microsoft.AspNetCore.Components.Routing
 @inject NavigationManager Navigation
 @inject AuthenticationStateProvider Auth
 @inject IJSRuntime JS
@@ -17,23 +18,45 @@
 @inject PersonSaveOperationSession SaveSession
 
 <PageTitle>Реквизиты юридического лица</PageTitle>
-<ClayPageHeader Title="Реквизиты юридического лица" />
+@if (!Embedded)
+{
+    <NavigationLock ConfirmExternalNavigation="@(EditorChanged && _savedValue is null)" OnBeforeInternalNavigation="BeforeNavigationAsync" />
+}
+<ClayPageHeader HasMenu="true" Title="Реквизиты юридического лица" />
 <ClayEntityForm Loading="_busy" LoadingText="Загрузка реквизитов…">
     <Toolbar>
-        <ClayToolbar>
-            <ClayToolbarButton Options="_accept" Disabled="_busy || !_ready || !CanWrite" OnClick="AcceptAsync" />
-            @if (CanDelete)
-            {
-                <ClayToolbarButton Options="_delete" Disabled="_busy" OnClick="DeleteAsync" />
-            }
-            <ClayToolbarButton Options="_cancel" Disabled="_busy" OnClick="CancelAsync" />
-        </ClayToolbar>
+        @if (Embedded || _request is { CardId: 0, PersonId: null })
+        {
+            <ClayToolbar>
+                <ClayToolbarButton Options="_accept" Disabled="@(_busy || !_ready)" OnClick="AcceptAsync" />
+                <ClayToolbarButton Options="_cancel" Disabled="_busy" OnClick="CancelAsync" />
+            </ClayToolbar>
+        }
+        else
+        {
+            <ClayEditorToolbar @key="_operationVersion" Modified="EditorChanged" IsNew="@(_card?.КодКарточки == 0)"
+                               SaveBlocked="@(_busy || !_ready || _deliveryPending || _saveUncertain || _savedValue is not null || !CanWrite)"
+                               ResetBlocked="@(_busy || _deliveryPending || _saveUncertain)"
+                               SaveAsync="WriteFromToolbarAsync" OnSavedClose="CompleteEditorAsync" OnDiscardClose="DiscardEditorAsync"
+                               OnReload="ReloadEditorAsync" OnRefreshNotifications="RefreshNotifications" ReadStateAsync="ReadEditorStateAsync">
+                <BeforeRefresh>
+                    @if (_savedValue is not null)
+                    {
+                        <ClayToolbarButton Options="_retryDelivery" Disabled="@(_deliveryPending || _busy)" OnClick="CompleteEditorAsync" />
+                    }
+                    @if (CanDelete && _savedValue is null)
+                    {
+                        <ClayToolbarButton Options="_delete" Disabled="@(_busy || !_ready || _deliveryPending || _saveUncertain)" OnClick="DeleteAsync" />
+                    }
+                </BeforeRefresh>
+            </ClayEditorToolbar>
+        }
     </Toolbar>
     <ChildContent>
         @if (_error is not null) { <ClayAlert Severity="Severity.Warning" Message="@_error" /> }
         @if (_ready && _card is not null)
         {
-            <ClayEditorFocusScope FocusOnReady="@(!Embedded)" Label="Реквизиты юридического лица" Ready="_ready" Inert="_busy || !CanWrite">
+            <ClayEditorFocusScope FocusOnReady="@(!Embedded)" Label="Реквизиты юридического лица" Ready="_ready" Inert="_busy || !CanWrite || _saveUncertain || _savedValue is not null">
                 <div class="d-flex flex-wrap gap-3">
                     <ClayConfirmedDateInput @ref="_fromDate" Date="@_card.От" DateChanged="value => _card.От = value" Label="С" Editable="true" Clearable="true" Variant="Variant.Outlined" />
                     <ClayConfirmedDateInput @ref="_toDate" Date="@_card.До" DateChanged="value => _card.До = value" Label="По" Editable="true" Clearable="true" Variant="Variant.Outlined" />
@@ -57,6 +80,75 @@
 </ClayEntityForm>
 
 @code {
+    private readonly PersonEditorCycle _cycle = new();
+    private readonly ClayToolbarButtonOptions _retryDelivery = new() { Text = "Повторить возврат", Icon = Icons.Material.Filled.Send };
+    private string EditorFingerprint
+    {
+        get
+        {
+            if (!Embedded) return PersonDuplicatePolicy.Snapshot(EditorFields(_card!));
+            var local = Clone(_card!);
+            local.КодТерритории = null;
+            return PersonDuplicatePolicy.Snapshot(EditorFields(local));
+        }
+    }
+    private bool EditorChanged => _ready && (_cycle.Changed(EditorFingerprint) || _fromDate?.HasErrors == true || _toDate?.HasErrors == true);
+    private Task<ClayEditorState?> ReadEditorStateAsync() =>
+        _cycle.StateAsync(_disposed || _busy || _deliveryPending, EditorChanged || _saveUncertain, _operationVersion);
+
+    private Task<bool> WriteFromToolbarAsync()
+    {
+        var version = _operationVersion;
+        return _cycle.WriteAsync(AcceptAsync, () => !_disposed && version == _operationVersion && _savedValue is not null,
+            () => _disposed ? Task.CompletedTask : InvokeAsync(StateHasChanged));
+    }
+
+    private Task CompleteEditorAsync() => _savedValue is { } saved ? DeliverSavedAsync(saved) : Task.CompletedTask;
+
+    private async Task ReloadEditorAsync()
+    {
+        if (_busy || _deliveryPending || _disposed || _saveUncertain) return;
+        if (_savedValue is not null && _card?.WhatDo == SaveAction.СоздатьКарточку)
+        {
+            _error = "Реквизиты сохранены. Код версии не возвращён. Откройте её из досье.";
+            return;
+        }
+        _sourceAddress = null;
+        OnParametersSet();
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private void RefreshNotifications()
+    {
+        if (_busy || _deliveryPending || _disposed || _saveUncertain) return;
+        if (_card is null) return;
+        if (_fromDate?.HasErrors == true || _toDate?.HasErrors == true)
+        {
+            _error = "Исправьте ошибки в датах.";
+            return;
+        }
+        var errors = JuridicalPersonRules.Validate(_card, true);
+        _error = errors.Count == 0 ? null : string.Join(" ", errors);
+    }
+
+    private async Task BeforeNavigationAsync(LocationChangingContext context)
+    {
+        if (_savedValue is not null || !EditorChanged) return;
+        if (_busy || !await _cycle.AllowNavigationAsync(Dialogs, ReadEditorStateAsync)) context.PreventNavigation();
+    }
+
+    private async Task DiscardEditorAsync()
+    {
+        if (_disposed || _busy || _deliveryPending) return;
+        if (_savedValue is not null || _saveUncertain)
+        {
+            await JS.InvokeVoidAsync("window.close");
+            return;
+        }
+        await CancelAsync();
+    }
+
+
     private readonly ClayToolbarButtonOptions _accept = new() { Text = "ОК", Icon = Icons.Material.Filled.Check, Color = Color.Primary, Variant = Variant.Filled };
     private readonly ClayToolbarButtonOptions _cancel = new() { Text = "Отмена", Icon = Icons.Material.Filled.Cancel };
     private readonly ClayToolbarButtonOptions _delete = new() { Text = "Удалить", Icon = Icons.Material.Filled.Delete, Color = Color.Error };
@@ -104,6 +196,10 @@
     [Parameter] public long ContextVersion { get; set; }
     [Parameter] public EventCallback<JuridicalRequisitesValue> OnAccepted { get; set; }
     [Parameter] public EventCallback OnCanceled { get; set; }
+    /// <summary>Состояние ещё не принятых реквизитов текущего владельца.</summary>
+    [Parameter] public EventCallback<(long Context, string? Snapshot)> OnDraftChanged { get; set; }
+    private string? _nestedBaseline;
+    private (long Context, string? Snapshot) _reported;
     [Inject(Key = "DS_person")] private DbManager Persons { get; set; } = null!;
     [Inject(Key = "DS_user")] private DbManager Users { get; set; } = null!;
     [Inject(Key = "incorporationForm")] private PersonFilterLookupDataSource FormData { get; set; } = null!;
@@ -132,6 +228,7 @@
             _contextVersion = ContextVersion;
             _card = InitialCard is null ? new() { WhatDo = SaveAction.СоздатьЛицо, КодТерритории = 188 } : Clone(InitialCard);
             _ready = true;
+            _nestedBaseline = EditorFingerprint;
             _busy = false;
             return;
         }
@@ -142,6 +239,8 @@
         _operationLifetime.Dispose();
         _operationLifetime = new();
         _operationVersion++;
+        _deliveryPending = false;
+        _fromDate = _toDate = null!;
         _loadPending = false;
         _request = null;
         _error = null;
@@ -166,6 +265,18 @@
     /// <inheritdoc />
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
+        if (Embedded && _ready && _card is not null)
+        {
+            var value = EditorFingerprint;
+            var draft = (Context: _contextVersion, Snapshot: value == _nestedBaseline &&
+                _fromDate?.HasErrors != true && _toDate?.HasErrors != true ? null : value);
+            if (_reported != draft)
+            {
+                _reported = draft;
+                await OnDraftChanged.InvokeAsync(draft);
+            }
+            return;
+        }
         if (!_loadPending) return;
         _loadPending = false;
         var version = _operationVersion;
@@ -197,6 +308,7 @@
             _forms = forms;
             InitializePrefixes();
             _ready = true;
+            _cycle.Loaded(EditorFingerprint);
         }
         catch (Exception) when (_disposed || version != _operationVersion) { }
         catch (SqlException) { _error = "Не удалось загрузить реквизиты. Подробности ошибки приведены выше."; }
@@ -225,7 +337,11 @@
             try
             {
                 var local = Clone(_card);
-                if (Embedded) await OnAccepted.InvokeAsync(new JuridicalRequisitesValue(local, _contextVersion));
+                if (Embedded)
+                {
+                    _nestedBaseline = EditorFingerprint;
+                    await OnAccepted.InvokeAsync(new JuridicalRequisitesValue(local, _contextVersion));
+                }
                 else
                 {
                     _savedValue = local;
@@ -315,7 +431,8 @@
 
     private async Task DeliverSavedAsync(object saved)
     {
-        if (_deliveryPending) return;
+        if (_cycle.Saving || _deliveryPending) return;
+        var version = _operationVersion;
         _deliveryPending = true;
         try
         {
@@ -329,14 +446,18 @@
                     LocalValue(local), false),
                 _ => false
             };
-            if (!sent) _error = "Реквизиты сохранены, но результат не передан. Повторная запись не будет выполнена.";
+            if (!sent && !_disposed && version == _operationVersion) _error = "Реквизиты сохранены, но результат не передан. Повторная запись не будет выполнена.";
         }
-        finally { _deliveryPending = false; }
+        catch (JSException)
+        {
+            if (!_disposed && version == _operationVersion) _error = "Запись сохранена. Повторите только возврат.";
+        }
+        finally { if (version == _operationVersion) _deliveryPending = false; }
     }
 
     private async Task DeleteAsync()
     {
-        if (_savedValue is not null) { await DeliverSavedAsync(_savedValue); return; }
+        if (_savedValue is not null) return;
         if (!CanDelete || _busy || _card is null || _saveUncertain) return;
         if (_dialog is not null && _dialog.Return != PersonReturnMode.Browse && !_dialog.CanDeliver)
         {
@@ -357,7 +478,7 @@
             };
             var dialog = await Dialogs.ShowExAsync<ConfirmDialog>("Удаление версии реквизитов", parameters,
                 new DialogOptionsEx { DragMode = MudDialogDragMode.Simple, BackdropClick = false });
-            if ((await dialog.Result).Canceled || operationVersion != _operationVersion) return;
+            if (await dialog.Result is not { Canceled: false, Data: true } || operationVersion != _operationVersion) return;
             var login = (await Auth.GetAuthenticationStateAsync()).User.Identity?.Name;
             var result = await JuridicalPersonData.DeleteAsync(Persons, Users, login,
                 card.КодКарточки, card.КодЛица, token);

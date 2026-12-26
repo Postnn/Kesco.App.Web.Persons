@@ -23,20 +23,28 @@
 @inject PersonSaveOperationSession SaveSession
 
 <PageTitle>@Title</PageTitle>
-<ClayPageHeader Title="@Title" />
-<NavigationLock ConfirmExternalNavigation="Modified" OnBeforeInternalNavigation="BeforeNavigationAsync" />
-<EditForm Model="_formModel" OnSubmit="@(async _ => await SaveAsync())">
+<ClayPageHeader HasMenu="true" Title="@Title" />
+<NavigationLock ConfirmExternalNavigation="@(Modified && _savedResult is null)" OnBeforeInternalNavigation="BeforeNavigationAsync" />
+<EditForm Model="_formModel" OnSubmit="@(async _ => { if (EditorChanged) await SaveAsync(); })">
     <ClayEntityForm Loading="_busy" LoadingText="@(_loaded ? "Сохранение физического лица…" : "Загрузка физического лица…")"
                     Changed="@(_change is not null ? new ClayChangeInfo(_change.Value.By, null, _change.Value.At) : null)">
         <Toolbar>
-            <ClayToolbar>
-                <ClayToolbarButton Options="_accept" Disabled="_busy || !_ready || _saveUncertain || !SupportsWrite" OnClick="SaveAsync" />
-                @if (CanDeleteVersion)
-                {
-                    <ClayToolbarButton Options="_delete" Disabled="_busy || _saveUncertain" OnClick="DeleteAsync" />
-                }
-                <ClayToolbarButton Options="_cancel" Disabled="_busy" OnClick="CancelAsync" />
-            </ClayToolbar>
+            <ClayEditorToolbar @key="_version" Modified="EditorChanged" IsNew="@(Creating || _card?.WhatDo == SaveAction.СоздатьКарточку)"
+                               SaveBlocked="@(_busy || !_ready || _deliveryPending || _saveUncertain || _savedResult is not null || _completed || !SupportsWrite)"
+                               ResetBlocked="@(_busy || _deliveryPending || _saveUncertain)"
+                               SaveAsync="WriteFromToolbarAsync" OnSavedClose="CompleteEditorAsync" OnDiscardClose="DiscardEditorAsync"
+                               OnReload="ReloadEditorAsync" OnRefreshNotifications="RefreshNotifications" ReadStateAsync="ReadEditorStateAsync">
+                <BeforeRefresh>
+                    @if (_savedResult is not null && !_completed)
+                    {
+                        <ClayToolbarButton Options="_retryDelivery" Disabled="@(_deliveryPending || _busy)" OnClick="CompleteEditorAsync" />
+                    }
+                    @if (CanDeleteVersion && _savedResult is null)
+                    {
+                        <ClayToolbarButton Options="_delete" Disabled="@(_busy || !_ready || _deliveryPending || _saveUncertain)" OnClick="DeleteAsync" />
+                    }
+                </BeforeRefresh>
+            </ClayEditorToolbar>
         </Toolbar>
         <ChildContent>
             @if (_error is not null)
@@ -45,7 +53,7 @@
             }
             @if (_ready && _card is not null && _request is not null)
             {
-                <ClayEditorFocusScope @key="_focusVersion" Label="Поля физического лица" Ready="_ready" Inert="_busy || !SupportsWrite">
+                <ClayEditorFocusScope @key="_focusVersion" Label="Поля физического лица" Ready="_ready" Inert="_busy || !SupportsWrite || _saveUncertain || _savedResult is not null">
                     <MudText Typo="Typo.h6">@_card.Кличка</MudText>
                     @if (ShowRequisites)
                     {
@@ -162,6 +170,79 @@
 </EditForm>
 
 @code {
+    private readonly PersonEditorCycle _cycle = new();
+    private readonly ClayToolbarButtonOptions _retryDelivery = new() { Text = "Повторить возврат", Icon = Icons.Material.Filled.Send };
+    private string EditorFingerprint => Fingerprint(_card) + "|" + AssignmentsFingerprint();
+    private bool InvalidDate => ShowRequisites && (_fromDate?.HasErrors == true || _toDate?.HasErrors == true) ||
+        ShowPersonData && _birthdayDate?.HasErrors == true;
+    private bool EditorChanged => _ready && (_cycle.Changed(EditorFingerprint) || InvalidDate);
+    private Task<ClayEditorState?> ReadEditorStateAsync() =>
+        _cycle.StateAsync(_disposed || _busy || _deliveryPending, EditorChanged || _saveUncertain, _version);
+
+    private Task<bool> WriteFromToolbarAsync()
+    {
+        var version = _version;
+        return _cycle.WriteAsync(SaveAsync, () => !_disposed && version == _version && _savedResult is not null,
+            () => _disposed ? Task.CompletedTask : InvokeAsync(StateHasChanged));
+    }
+
+    private Task CompleteEditorAsync() => _savedResult is { } saved ? ReturnSavedAsync(saved) : Task.CompletedTask;
+
+    private async Task ReloadEditorAsync()
+    {
+        if (_busy || _deliveryPending || _disposed || _saveUncertain) return;
+        if (_savedResult is { } result && Creating)
+        {
+            var url = Navigation.GetUriWithQueryParameters(new Dictionary<string, object?>
+            {
+                ["personID"] = result.PersonId, ["id"] = null, ["idClient"] = null, ["act"] = null
+            });
+            var version = _version;
+            Navigation.NavigateTo(url, replace: true);
+            if (!_disposed && version == _version && Navigation.Uri == url)
+            {
+                OnParametersSet();
+                await InvokeAsync(StateHasChanged);
+            }
+            return;
+        }
+        if (_savedResult is not null && _card?.WhatDo == SaveAction.СоздатьКарточку)
+        {
+            _error = "Версия сохранена. Код версии не возвращён. Откройте её из досье.";
+            return;
+        }
+        _savedResult = null;
+        _submissionLabel = "";
+        _selectionVersion++;
+        Types.CancelChoice();
+        await LoadAsync();
+    }
+
+    private void RefreshNotifications()
+    {
+        if (_busy || _deliveryPending || _disposed || _saveUncertain) return;
+        if (_card is null) return;
+        if (InvalidDate)
+        {
+            _error = "Исправьте ошибки в датах.";
+            return;
+        }
+        var errors = NaturalPersonRules.Validate(_card, Creating, _employerId, Types.SelectedIds.Count, _responsibleIds.Length);
+        _error = errors.Count == 0 ? null : string.Join(" ", errors);
+    }
+
+    private async Task DiscardEditorAsync()
+    {
+        if (_disposed || _busy || _deliveryPending) return;
+        if (_savedResult is not null || _saveUncertain)
+        {
+            await JS.InvokeVoidAsync("window.close");
+            return;
+        }
+        await CloseWithoutSavingAsync();
+    }
+
+
     private readonly object _formModel = new();
     private ClayConfirmedDateInput _fromDate = null!;
     private ClayConfirmedDateInput _toDate = null!;
@@ -169,8 +250,6 @@
     private readonly CancellationTokenSource _lifetime = new();
     private readonly Dictionary<string, ClayTextBoxOptions> _textOptions = [];
     private readonly Dictionary<string, ClayFieldOptions> _fieldOptions = [];
-    private readonly ClayToolbarButtonOptions _accept = new() { Text = "ОК", Icon = Icons.Material.Filled.Check, Color = Color.Primary, Variant = Variant.Filled };
-    private readonly ClayToolbarButtonOptions _cancel = new() { Text = "Отмена", Icon = Icons.Material.Filled.Cancel };
     private readonly ClayToolbarButtonOptions _delete = new() { Text = "Удалить", Icon = Icons.Material.Filled.Delete, Color = Color.Error };
     private readonly ClayDropDownListOptions _formOptions = new() { Label = "Организационно-правовая форма" };
     private readonly ClayDropDownListOptions _nicknameOptions = new() { Label = "Псевдоним", Required = true };
@@ -186,7 +265,6 @@
     private NaturalPersonReadResult? _loadedData;
     private IndividualCardForSave? _card;
     private IndividualCardForSave? _baseline;
-    private string? _initialAssignments;
     private PersonSimpleSelectDataSource? _employerSource;
     private PersonLookup? _employerItem;
     private NaturalTranslitSession _translit = new();
@@ -234,9 +312,8 @@
     private bool CanSelectProject => CurrentUser is not null && PersonAccessPolicy.CanSelectBusinessProject(CurrentUser);
     private string Title => !string.IsNullOrWhiteSpace(_dialog?.Title) ? _dialog.Title : Creating ? "Создание физического лица" :
         _request?.EditCard == true ? _request.CardId > 0 ? "Карточка физического лица" : "Новая карточка физического лица" : "Данные частного лица";
-    private bool Modified => _card is not null &&
-        (!string.Equals(Fingerprint(_card), Fingerprint(_baseline), StringComparison.Ordinal) ||
-         _initialAssignments != AssignmentsFingerprint());
+    private bool Modified => EditorChanged;
+
     private IReadOnlyList<string> NicknameItems
     {
         get
@@ -263,6 +340,7 @@
     {
         _pending?.Cancel();
         _savePending?.Cancel();
+        _fromDate = _toDate = _birthdayDate = null!;
         _version++;
         _selectionVersion++;
         _opening = false;
@@ -273,7 +351,6 @@
         _loadedData = null;
         _card = null;
         _baseline = null;
-        _initialAssignments = null;
         _ready = false;
         _loaded = false;
         _busy = true;
@@ -378,9 +455,9 @@
                     }
                 }
             }
-            _initialAssignments = AssignmentsFingerprint();
             _loaded = true;
             _ready = true;
+            _cycle.Loaded(EditorFingerprint);
             if (!SupportsWrite) _error = "Недостаточно прав для изменения физического лица.";
             _focusVersion++;
         }
@@ -410,6 +487,9 @@
             return;
         }
         if (_busy || !_ready || _card is null) return;
+        _selectionVersion++;
+        _opening = false;
+        Types.CancelChoice();
         var version = _version;
         var pending = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
         _savePending = pending;
@@ -469,7 +549,7 @@
             return new(PersonSaveStatus.Denied, 0, [], "Validation");
         }
         await InvokeAsync(StateHasChanged);
-        if (_fromDate?.HasErrors == true || _toDate?.HasErrors == true || _birthdayDate?.HasErrors == true)
+        if (InvalidDate)
         {
             _error = "Исправьте ошибки в датах перед сохранением.";
             return new(PersonSaveStatus.Denied, 0, [], "Validation");
@@ -564,7 +644,7 @@
 
     private async Task ReturnSavedAsync(NaturalSavedResult saved)
     {
-        if (_deliveryPending || _disposed || _completed) return;
+        if (_cycle.Saving || _deliveryPending || _disposed || _completed) return;
         var version = _version;
         _deliveryPending = true;
         try
@@ -745,11 +825,7 @@
 
     private async Task DeleteAsync()
     {
-        if (_savedResult is { } saved)
-        {
-            await ReturnSavedAsync(saved);
-            return;
-        }
+        if (_savedResult is not null) return;
         if (!CanDeleteVersion || _busy || _saveUncertain || _card is null || _disposed) return;
         if (_dialog is not null && _dialog.Return != PersonReturnMode.Browse && !_dialog.CanDeliver)
         {
@@ -773,7 +849,7 @@
             };
             var dialog = await Dialogs.ShowExAsync<ConfirmDialog>("Удаление версии реквизитов", parameters,
                 new DialogOptionsEx { DragMode = MudDialogDragMode.Simple, BackdropClick = false });
-            if ((await dialog.Result).Canceled || !Current()) return;
+            if (await dialog.Result is not { Canceled: false, Data: true } || !Current()) return;
             var login = await PrincipalAsync();
             if (!Current() || !CanDeleteVersion) return;
             var result = await NaturalPersonData.DeleteIsolatedAsync(Persons, Users, login,
@@ -802,7 +878,7 @@
 
     private async Task OpenTypesAsync()
     {
-        if (_opening || _disposed) return;
+        if (_opening || _disposed || _busy || _savedResult is not null) return;
         var address = Config["URI_theme_search"];
         if (string.IsNullOrWhiteSpace(address)) { _error = "Не настроен адрес поиска типов лиц."; return; }
         _opening = true;
@@ -827,7 +903,7 @@
 
     private async Task OpenResponsibleAsync()
     {
-        if (_opening || _disposed) return;
+        if (_opening || _disposed || _busy || _savedResult is not null) return;
         var address = Config["URI_user_search"];
         if (string.IsNullOrWhiteSpace(address)) { _error = "Не настроен адрес поиска сотрудников."; return; }
         _opening = true;
@@ -853,21 +929,6 @@
 
     private void RemoveResponsible(int id) => _responsibleIds = _responsibleIds.Where(item => item != id).ToArray();
     private string ResponsibleName(int id) => _responsibleNames.GetValueOrDefault(id) ?? $"#{id}";
-
-    private async Task CancelAsync()
-    {
-        if (_busy || _deliveryPending || _cancelPending || _disposed) return;
-        var choice = Modified ? await CancelChoiceAsync(true) : ClayEditorCancelChoice.CloseWithoutSaving;
-        if (choice == ClayEditorCancelChoice.Continue) return;
-        if (choice == ClayEditorCancelChoice.ResetAndStay)
-        {
-            _savedResult = null;
-            _submissionLabel = "";
-            await LoadAsync();
-            return;
-        }
-        await CloseWithoutSavingAsync();
-    }
 
     private async Task<ClayEditorCancelChoice> CancelChoiceAsync(bool allowReset)
     {
@@ -906,7 +967,7 @@
 
     private async Task BeforeNavigationAsync(LocationChangingContext context)
     {
-        if (_completed || !Modified) return;
+        if (_completed || _savedResult is not null || !EditorChanged) return;
         if (_busy || await CancelChoiceAsync(false) != ClayEditorCancelChoice.CloseWithoutSaving)
             context.PreventNavigation();
     }

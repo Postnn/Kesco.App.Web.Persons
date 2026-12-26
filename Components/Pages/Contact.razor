@@ -10,6 +10,7 @@
 @using Kesco.App.Web.Persons.Services
 @using Microsoft.Data.SqlClient
 @implements IDisposable
+@using Microsoft.AspNetCore.Components.Routing
 @inject NavigationManager Navigation
 @inject AuthenticationStateProvider Auth
 @inject IJSRuntime JS
@@ -19,13 +20,35 @@
 @inject PersonSaveOperationSession SaveSession
 
 <PageTitle>Контакт лица</PageTitle>
-<ClayPageHeader Title="Контакт лица" />
+<NavigationLock ConfirmExternalNavigation="@(EditorChanged && _savedValue is null)" OnBeforeInternalNavigation="BeforeNavigationAsync" />
+<ClayPageHeader HasMenu="true" Title="Контакт лица" />
 <ClayEntityForm Loading="_busy" LoadingText="Загрузка контакта…">
-    <Toolbar><ClayToolbar>
-        <ClayToolbarButton Options="_accept" Disabled="_busy || !_ready || !CanWrite" OnClick="SaveAsync" />
-        @if (_model?.Id > 0) { <ClayToolbarButton Options="_delete" Disabled="_busy || !CanDelete" OnClick="DeleteAsync" /> }
-        <ClayToolbarButton Options="_cancel" Disabled="_busy" OnClick="CancelAsync" />
-    </ClayToolbar></Toolbar>
+    <Toolbar>
+        <ClayEditorToolbar @key="_operationVersion" Modified="EditorChanged" IsNew="@(_model?.Id == 0)"
+                           SaveBlocked="@(_busy || !_ready || _deliveryPending || _saveUncertain || _savedValue is not null || !CanWrite)"
+                           ResetBlocked="@(_busy || _deliveryPending || _saveUncertain)"
+                           SaveAsync="WriteFromToolbarAsync" OnSavedClose="CompleteEditorAsync" OnDiscardClose="DiscardEditorAsync"
+                           OnReload="ReloadEditorAsync" OnRefreshNotifications="RefreshNotifications" ReadStateAsync="ReadEditorStateAsync">
+            <BeforeRefresh>
+                @if (_canReturnRecovered && _ready && !EditorChanged && _savedValue is null)
+                {
+                    <ClayToolbarButton Options="_returnRecovered" Disabled="@(_deliveryPending || _busy)" OnClick="ReturnRecoveredAsync" />
+                }
+                @if (_confirmReadId > 0)
+                {
+                    <ClayToolbarButton Options="_retryRead" Disabled="_busy" OnClick="RetryReadAsync" />
+                }
+                @if (_savedValue is not null)
+                {
+                    <ClayToolbarButton Options="_retryDelivery" Disabled="@(_deliveryPending || _busy)" OnClick="CompleteEditorAsync" />
+                }
+                @if (_model?.Id > 0 && CanDelete && _savedValue is null)
+                {
+                    <ClayToolbarButton Options="_delete" Disabled="@(_busy || !_ready || _deliveryPending || _saveUncertain)" OnClick="DeleteAsync" />
+                }
+            </BeforeRefresh>
+        </ClayEditorToolbar>
+    </Toolbar>
     <ChildContent>
         @if (_error is not null) { <ClayAlert Severity="Severity.Warning" Message="@_error" /> }
         @if (_ready && _model is not null)
@@ -80,11 +103,79 @@
 </ClayEntityForm>
 
 @code {
+    private readonly PersonEditorCycle _cycle = new();
+    private readonly ClayToolbarButtonOptions _retryDelivery = new() { Text = "Повторить возврат", Icon = Icons.Material.Filled.Send };
+    private string EditorFingerprint
+    {
+        get
+        {
+            var active = PersonContactRules.ForSave(_model!);
+            if (active.ContactTypeId is < 40 or >= 54) active.ContactText = "";
+            return System.Text.Json.JsonSerializer.Serialize(active);
+        }
+    }
+    private bool EditorChanged => _ready && (_cycle.Changed(EditorFingerprint));
+    private Task<ClayEditorState?> ReadEditorStateAsync() =>
+        _cycle.StateAsync(_disposed || _busy || _deliveryPending, EditorChanged || _saveUncertain, _operationVersion);
+
+    private Task<bool> WriteFromToolbarAsync()
+    {
+        var version = _operationVersion;
+        return _cycle.WriteAsync(SaveAsync, () => !_disposed && version == _operationVersion && _savedValue is not null,
+            () => _disposed ? Task.CompletedTask : InvokeAsync(StateHasChanged));
+    }
+
+    private Task CompleteEditorAsync() => _savedValue is { } saved ? ReturnAsync(saved) : Task.CompletedTask;
+
+    private async Task ReloadEditorAsync()
+    {
+        if (_busy || _deliveryPending || _disposed || _saveUncertain) return;
+        if (_savedValue is not null && _request?.ContactId == 0 && _model is { Id: > 0 })
+        {
+            var url = Navigation.GetUriWithQueryParameter("id", _model.Id);
+            var version = _operationVersion;
+            Navigation.NavigateTo(url, replace: true);
+            if (!_disposed && version == _operationVersion && Navigation.Uri == url)
+            {
+                OnParametersSet();
+                await InvokeAsync(StateHasChanged);
+            }
+            return;
+        }
+        _sourceAddress = null;
+        OnParametersSet();
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private void RefreshNotifications()
+    {
+        if (_busy || _deliveryPending || _disposed || _saveUncertain) return;
+        if (_model is null) return;
+        var errors = PersonContactRules.Validate(_model);
+        _error = errors.Count == 0 ? null : string.Join(" ", errors);
+    }
+
+    private async Task BeforeNavigationAsync(LocationChangingContext context)
+    {
+        if (_savedValue is not null || _confirmReadId > 0 || !EditorChanged) return;
+        if (_busy || !await _cycle.AllowNavigationAsync(Dialogs, ReadEditorStateAsync)) context.PreventNavigation();
+    }
+
+    private async Task DiscardEditorAsync()
+    {
+        if (_disposed || _busy || _deliveryPending) return;
+        if (_savedValue is not null || _saveUncertain)
+        {
+            await JS.InvokeVoidAsync("window.close");
+            return;
+        }
+        await CancelAsync();
+    }
+
+
     private readonly CancellationTokenSource _lifetime = new();
     private CancellationTokenSource _operationLifetime = new();
-    private readonly ClayToolbarButtonOptions _accept = new() { Text = "ОК", Icon = Icons.Material.Filled.Check, Color = Color.Primary, Variant = Variant.Filled };
     private readonly ClayToolbarButtonOptions _delete = new() { Text = "Удалить", Icon = Icons.Material.Filled.Delete, Color = Color.Error };
-    private readonly ClayToolbarButtonOptions _cancel = new() { Text = "Отмена", Icon = Icons.Material.Filled.Cancel };
     private readonly ClayDropDownListOptions _typeOptions = new() { Label = "Тип контакта", Required = true };
     private readonly ClaySelectOptions _linkOptions = new() { Label = "Связь (пусто — прямой контакт)" };
     private readonly ClaySelectOptions _countryOptions = new() { Label = "Страна" };
@@ -114,6 +205,40 @@
     private bool _saveUncertain;
     private int _previewVersion;
     private object? _savedValue;
+    private int _confirmReadId;
+    private (int Id, int Owner, string? Channel)? _recovery;
+    private bool _canReturnRecovered;
+    private readonly ClayToolbarButtonOptions _returnRecovered = new() { Text = "Вернуть сохранённый контакт", Icon = Icons.Material.Filled.Send };
+
+    private async Task ReturnRecoveredAsync()
+    {
+        if (!_canReturnRecovered || _model is null || EditorChanged || _disposed || _busy || _deliveryPending) return;
+        _canReturnRecovered = false;
+        var value = PersonContactRules.ForSave(_model);
+        _savedValue = _request!.DocView ? PersonContactRules.DocViewValue(value) : value;
+        await ReturnAsync(_savedValue);
+    }
+    private readonly ClayToolbarButtonOptions _retryRead = new() { Text = "Повторить чтение", Icon = Icons.Material.Filled.Refresh };
+
+    private Task RetryReadAsync()
+    {
+        if (_busy || _disposed || _confirmReadId <= 0) return Task.CompletedTask;
+        var id = _confirmReadId;
+        _recovery = (id, _model!.OwnerPersonId, _requestId);
+        if (_request?.ContactId == id)
+        {
+            _sourceAddress = null;
+            OnParametersSet();
+        }
+        else
+        {
+            var url = Navigation.GetUriWithQueryParameter("id", id);
+            var version = _operationVersion;
+            Navigation.NavigateTo(url, replace: true);
+            if (!_disposed && version == _operationVersion && Navigation.Uri == url) OnParametersSet();
+        }
+        return Task.CompletedTask;
+    }
     private PersonDialogEntry? _dialog;
     private string? _requestId;
     private long _operationVersion;
@@ -156,6 +281,8 @@
         _previewVersion++;
         _deliveryPending = false;
         _savedValue = null;
+        _canReturnRecovered = false;
+        _confirmReadId = 0;
         _saveUncertain = false;
         try
         {
@@ -228,6 +355,12 @@
             });
             _ready = true;
             await PreviewAsync();
+            if (version == _operationVersion)
+            {
+                _cycle.Loaded(EditorFingerprint);
+                _canReturnRecovered = _recovery == (_model.Id, _model.OwnerPersonId, _requestId);
+                _recovery = null;
+            }
         }
         catch (Exception) when (_disposed || version != _operationVersion) { }
         catch (SqlException) { _error = "Не удалось загрузить контакт. Подробности ошибки приведены выше."; }
@@ -455,6 +588,7 @@
             }, token);
             if (result is null || result.Stage == "Validation" || version != _operationVersion) return;
             if (result.Status != PersonSaveStatus.Saved) { _error = "Контакт не сохранён: владелец или строка изменились либо недостаточно прав."; return; }
+            _confirmReadId = result.NewId;
             var confirmed = await PersonContactData.ReadAsync(Persons, result.NewId, _model.OwnerPersonId, token);
             if (version != _operationVersion) return;
             if (confirmed is null)
@@ -463,6 +597,7 @@
                 _error = "Контакт сохранён, но подтверждающее чтение не удалось. Повторная запись запрещена.";
                 return;
             }
+            _confirmReadId = 0;
             _model = confirmed;
             var command = PersonContactRules.ForSave(_model);
             _savedValue = _request!.DocView ? PersonContactRules.DocViewValue(command) : command;
@@ -473,7 +608,9 @@
             if (version == _operationVersion)
             {
                 _saveUncertain = true;
-                _error = "Исход записи неизвестен. Не повторяйте сохранение до проверки результата.";
+                _error = _confirmReadId > 0
+                    ? $"Контакт №{_confirmReadId} сохранён. Повторите только чтение."
+                    : "Исход записи неизвестен. Не повторяйте сохранение до проверки результата.";
             }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested || version != _operationVersion) { }
@@ -482,7 +619,7 @@
 
     private async Task DeleteAsync()
     {
-        if (_savedValue is not null) { await ReturnAsync(_savedValue); return; }
+        if (_savedValue is not null) return;
         if (_model is null || _model.Id <= 0 || _busy || !CanDelete || _saveUncertain) return;
         if (_dialog is not null && _dialog.Return != PersonReturnMode.Browse && !_dialog.CanDeliver)
         {
@@ -502,7 +639,7 @@
             };
             var dialog = await Dialogs.ShowExAsync<ConfirmDialog>("Удаление контакта", parameters,
                 new DialogOptionsEx { DragMode = MudDialogDragMode.Simple, BackdropClick = false });
-            if ((await dialog.Result).Canceled || version != _operationVersion) return;
+            if (await dialog.Result is not { Canceled: false, Data: true } || version != _operationVersion) return;
             var login = (await Auth.GetAuthenticationStateAsync()).User.Identity?.Name;
             var result = await PersonContactData.DeleteAsync(Persons, Users, login, model.OwnerPersonId, model, token);
             if (version != _operationVersion) return;
@@ -527,7 +664,7 @@
 
     private async Task ReturnAsync(object value)
     {
-        if (_deliveryPending || _dialog is null || _disposed) return;
+        if (_cycle.Saving || _deliveryPending || _dialog is null || _disposed) return;
         var version = _operationVersion;
         _deliveryPending = true;
         try
@@ -540,6 +677,10 @@
                         contact.Id, contact.OwnerPersonId, contact.ContactText, _dialog.SectionId, _lifetime.Token)
                     : await ClayDialogResult.ReturnAsync(JS, Navigation, Config, value, false);
             if (version == _operationVersion && !sent) _error = "Результат сохранён, но не передан. Повторная запись не будет выполнена.";
+        }
+        catch (JSException)
+        {
+            if (!_disposed && version == _operationVersion) _error = "Контакт сохранён. Повторите только возврат.";
         }
         finally { if (version == _operationVersion) _deliveryPending = false; }
     }
