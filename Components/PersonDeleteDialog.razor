@@ -5,7 +5,7 @@
 @using Clayzor.Lib.Web.DBSelect.Persons
 @using Kesco.App.Web.Persons.Services
 @implements IDisposable
-@inject DbManager PersonsDb
+@inject IServiceProvider Services
 @inject IDialogService Dialogs
 @inject Microsoft.AspNetCore.Components.Authorization.AuthenticationStateProvider Auth
 
@@ -24,6 +24,10 @@
                 <ClaySelect TItem="PersonLookup" TValue="int?" DataSource="_replacementSelect" Options="_replacementOptions"
                             ValueSelector="@(person => (int?)person.Id)" TextSelector="@(person => person.Name)"
                             Value="_replacementId" ValueChanged="@(ChangeReplacementAsync)" />
+                @if (_session.SourceId is > 0 && _session.SourceId == _session.ReplacementId)
+                {
+                    <MudAlert Severity="Severity.Warning">Нельзя заменить лицо самим собой.</MudAlert>
+                }
                 <div data-preview="replacement">@PreviewText(_session.ReplacementPreview, _session.LoadingReplacement)</div>
             }
             @if (!_session.ExecutionAllowed)
@@ -49,7 +53,12 @@
 @code {
     private PersonDeleteSession? _session;
     private PersonSelectDataSource? _replacementSelect;
-    private Func<DbManager, DbManager> _independentFactory = db => db.CreateIndependent();
+    private bool _closed;
+    private CancellationTokenRegistration _ownerRegistration;
+    private IDialogReference? _confirmation;
+
+    /// <summary>Отмена при закрытии или смене досье.</summary>
+    [Parameter] public CancellationToken OwnerToken { get; set; }
     private int? _sourceId, _replacementId;
     private bool _withoutReplacement, _withReplacement, _confirming;
     private string? _error;
@@ -63,15 +72,18 @@
     [CascadingParameter] private IMudDialogInstance Dialog { get; set; } = null!;
     [Inject(Key = "DS_user")] private DbManager UsersDb { get; set; } = null!;
     [Inject] private PersonSelectDataSource SourceSelect { get; set; } = null!;
-    [Inject] private Func<DbManager, DbManager>? IndependentFactory { get; set; }
+    [Inject(Key = "DS_person")] private DbManager PersonsDb { get; set; } = null!;
     private bool CanExecute => !_confirming && _session?.CanExecute == true && !_session.Uncertain;
 
     /// <inheritdoc />
     protected override async Task OnInitializedAsync()
     {
-        var independent = IndependentFactory ?? _independentFactory;
+        _ownerRegistration = OwnerToken.Register(() => _ = InvokeAsync(Cancel));
+        if (_closed) return;
+        var independent = Services.GetService<Func<DbManager, DbManager>>() ?? (db => db.CreateIndependent());
         _replacementSelect = new PersonSelectDataSource(independent(PersonsDb));
         var principal = (await Auth.GetAuthenticationStateAsync()).User.Identity?.Name;
+        if (_closed) return;
         _session = new PersonDeleteSession(PersonsDb, independent(PersonsDb), UsersDb, principal, independent);
         if (PersonId is > 0)
         {
@@ -114,7 +126,11 @@
             _withoutReplacement = false;
             _session?.SetMode(PersonDeleteMode.WithReplacement);
         }
-        else if (!_withoutReplacement) _session?.SetMode(PersonDeleteMode.Unspecified);
+        else if (!_withoutReplacement)
+        {
+            _replacementId = null;
+            _session?.SetMode(PersonDeleteMode.Unspecified);
+        }
     }
 
     private async Task RequestDeleteAsync()
@@ -134,16 +150,30 @@
                     { item => item.Title, "Удаление лица" }, { item => item.Message, message },
                     { item => item.ConfirmText, "Удалить" }, { item => item.CancelText, "Отмена" }
                 }, new DialogOptionsEx { DragMode = MudDialogDragMode.Simple, BackdropClick = false });
-            if ((await dialog.Result).Canceled) return;
+            _confirmation = dialog;
+            if (_closed) dialog.Close(DialogResult.Cancel());
+            if (await dialog.Result is not { Canceled: false, Data: true } ||
+                _closed || !ReferenceEquals(preview, _session.ConfirmationPreview)) return;
             var result = await _session.ExecuteAsync();
+            if (_closed) return;
             if (result.Status == PersonDeleteStatus.Ready)
-                Dialog.Close(DialogResult.Ok(result.ReplacementPersonId ?? 0));
+            {
+                _closed = true;
+                Dialog.Close(DialogResult.Ok(new[] { result.ReplacementPersonId ?? 0 }));
+            }
             else if (!_session.Uncertain) _error = "Удаление не выполнено: права, статус или стороны изменились.";
         }
-        finally { _confirming = false; }
+        finally { _confirmation = null; _confirming = false; }
     }
 
-    private void Cancel() => Dialog.Cancel();
+    private void Cancel()
+    {
+        if (_closed) return;
+        _closed = true;
+        _session?.Dispose();
+        _confirmation?.Close(DialogResult.Cancel());
+        Dialog.Cancel();
+    }
 
     private static string PreviewText(PersonDeleteParty? party, bool loading) => loading ? "Загрузка…" :
         party is null ? "Не выбрано" : party.Nickname;
@@ -151,7 +181,10 @@
     /// <inheritdoc />
     public void Dispose()
     {
+        _closed = true;
         _session?.Dispose();
+        _ownerRegistration.Dispose();
+        _confirmation?.Close(DialogResult.Cancel());
         _replacementSelect?.Dispose();
     }
 }

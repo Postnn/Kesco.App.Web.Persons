@@ -13,6 +13,7 @@ public sealed class PersonDeleteSession : IDisposable
     private readonly string? _windowsPrincipal;
     private CancellationTokenSource? _sourceCts;
     private CancellationTokenSource? _replacementCts;
+    private CancellationTokenSource? _execution;
     private bool _disposed;
     private bool _completed;
 
@@ -55,8 +56,8 @@ public sealed class PersonDeleteSession : IDisposable
 
     /// <summary>Проверяет возможность перейти к подтверждению.</summary>
     public bool CanExecute => ExecutionAllowed && !_disposed && !_completed && !Executing && !Uncertain && !LoadingSource && !LoadingReplacement &&
-        SourcePreview is { CanDelete: true } && Mode != PersonDeleteMode.Unspecified &&
-        (Mode != PersonDeleteMode.WithReplacement || ReplacementPreview is not null) &&
+        SourcePreview is { CanDelete: true } && Mode is (PersonDeleteMode.WithReplacement or PersonDeleteMode.WithoutReplacement) &&
+        (Mode != PersonDeleteMode.WithReplacement || ReplacementPreview is not null && ReplacementId != SourceId) &&
         (Mode != PersonDeleteMode.WithoutReplacement || ReplacementId is null);
 
     /// <summary>Меняет источник, немедленно очищает его превью и отменяет прежнее чтение.</summary>
@@ -91,7 +92,7 @@ public sealed class PersonDeleteSession : IDisposable
         if (Mode == value) return;
         Mode = value;
         Invalidate();
-        if (value != PersonDeleteMode.WithoutReplacement) return;
+        if (value == PersonDeleteMode.WithReplacement) return;
         ReplacementId = null;
         ReplacementPreview = null;
         CancelReplacement();
@@ -116,11 +117,12 @@ public sealed class PersonDeleteSession : IDisposable
     {
         var preview = CreateConfirmation();
         if (preview is null) return new(PersonDeleteStatus.Invalid);
+        using var execution = _execution = new CancellationTokenSource();
         Executing = true;
         try
         {
             var result = await PersonDeleteData.ExecuteConfirmedAsync(_sourcePersons, _users,
-                _windowsPrincipal, preview.Confirmation);
+                _windowsPrincipal, preview.Confirmation, execution.Token);
             if (result.Status == PersonDeleteStatus.Ready)
             {
                 Result = result.ReplacementPersonId;
@@ -134,7 +136,7 @@ public sealed class PersonDeleteSession : IDisposable
             Uncertain = true;
             return new(PersonDeleteStatus.Conflict);
         }
-        finally { Executing = false; }
+        finally { _execution = null; Executing = false; }
     }
 
     private async Task LoadSourceAsync(int personId)
@@ -180,6 +182,7 @@ public sealed class PersonDeleteSession : IDisposable
 
     private void Invalidate()
     {
+        _execution?.Cancel();
         ConfirmationPreview = null;
         Result = null;
     }
