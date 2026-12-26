@@ -243,7 +243,10 @@
     private void ChangeType(int? value)
     {
         if (_busy || value == _typeId) return;
+        var old = CurrentType;
         _typeId = value;
+        if (old?.ParentType != CurrentType?.ParentType && !FixedParent) { _parentId = 0; _parentItem = null; }
+        if (old?.ChildType != CurrentType?.ChildType && FixedParent) { _childId = 0; _childItem = null; }
         if (value != (int)ТипыСвязейЛиц.Место_работы_Работник) _parameter = 0;
         RebuildSources();
     }
@@ -530,6 +533,10 @@
     {
         if (CurrentType is not { } type || _dialog is null) return null;
         var expectedType = _typeId;
+        var source = parent ? _parentSource : _childSource;
+        var version = _version;
+        bool Current() => !_disposed && version == _version && expectedType == _typeId &&
+            ReferenceEquals(source, parent ? _parentSource : _childSource);
         var personType = parent ? type.ParentType : type.ChildType;
         var url = Navigation.ToAbsoluteUri("Search.aspx").AbsoluteUri;
         url = QueryHelpers.AddQueryString(url, "return", "1");
@@ -537,8 +544,18 @@
         url = QueryHelpers.AddQueryString(url, "PersonType", personType.ToString());
         url = QueryHelpers.AddQueryString(url, "clid", _dialog.Clid.ToString());
         await AdvancedSearch.OpenItemAsync<PersonLookup, int?>(url, (id, name) => new() { Id = id, Name = name },
-            (result, token) => expectedType == _typeId ? context.ApplyAsync(result, token) :
-                Task.FromResult(ClaySelectReturnDecision.Stale), _lifetime.Token);
+            async (result, token) =>
+            {
+                if (!Current()) return ClaySelectReturnDecision.Stale;
+                if (source is null || result.Item is not { Id: > 0 } item) return ClaySelectReturnDecision.Rejected;
+                PersonLookup? verified;
+                try { verified = await source.GetByIdAsync(item.Id, token); }
+                catch (Exception) when (!Current() || token.IsCancellationRequested) { return ClaySelectReturnDecision.Stale; }
+                catch (SqlException) { return ClaySelectReturnDecision.Rejected; }
+                if (!Current() || token.IsCancellationRequested) return ClaySelectReturnDecision.Stale;
+                if (verified?.Id != item.Id) return ClaySelectReturnDecision.Rejected;
+                return await context.ApplyAsync(ClaySelectExternalResult<PersonLookup, int?>.FromItem(verified), token);
+            }, _lifetime.Token);
         return null;
     }
 

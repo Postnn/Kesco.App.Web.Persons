@@ -103,6 +103,8 @@ public sealed record PersonDialogEntry(int Clid, string Control, PersonReturnMod
                 !target.AbsolutePath.EndsWith("/DialogResult.ashx", StringComparison.OrdinalIgnoreCase) || !Trusted(address, target, config))
                 return "Некорректный адрес callbackUrl для передачи результата.";
             var targetQuery = QueryHelpers.ParseQuery(target.Query);
+            if (targetQuery.ContainsKey("version") || targetQuery.ContainsKey("signal"))
+                return "Адрес служебного запроса не принимает результат выбора.";
             if (effectiveControl.Length == 0) effectiveControl = targetQuery.GetValueOrDefault("control").ToString();
             if (effectiveKey.Length == 0) effectiveKey = targetQuery.GetValueOrDefault("callbackkey").ToString();
             if (effectiveKey.Length == 0 && targetQuery.ContainsKey("callbackkey"))

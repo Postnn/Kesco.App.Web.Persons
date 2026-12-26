@@ -29,8 +29,8 @@
             <ClayButton Icon="@Icons.Material.Filled.Cancel" Text="Отмена" OnClick="CancelAsync"
                         Disabled="@(!_ready || _returning)" />
         }
-        <ClayToolbarButton Options="CreateJuridicalOptions" Disabled="@(_openingNatural || _search.Loading)" OnClick="CreateJuridical" />
-        <ClayToolbarButton Options="CreateNaturalOptions" Disabled="@(_openingNatural || _search.Loading)" OnClick="CreateNatural" />
+        <ClayToolbarButton Options="CreateJuridicalOptions" Disabled="@(_openingNatural || _search.Loading || !AllowsCreation(false))" OnClick="CreateJuridical" />
+        <ClayToolbarButton Options="CreateNaturalOptions" Disabled="@(_openingNatural || _search.Loading || !AllowsCreation(true))" OnClick="CreateNatural" />
     </Commands>
     <ChildContent>
         @if (_initialLoading)
@@ -80,7 +80,7 @@
                                 }
                                 @if (_search.Failed && !_search.RecoveryFailed)
                                 {
-                                    <div class="clay-search-summary">Поиск не выполнен. Подробности ошибки приведены выше.</div>
+                                    <div class="clay-search-summary">@(_search.ValidationError ?? "Поиск не выполнен. Подробности ошибки приведены выше.")</div>
                                 }
                                 else if (_search.Canceled)
                                 {
@@ -537,9 +537,12 @@
 
     private async Task CreateNatural() => await CreateAsync(true);
 
+    private bool AllowsCreation(bool natural) => !_search.Query.IsLocked("PersonType") ||
+        (_search.Query.PersonType.GetValueOrDefault() & (natural ? 2 : 5)) != 0;
+
     private async Task CreateAsync(bool natural)
     {
-        if (!_ready || _openingNatural || _returning || _disposed || _entry is null) return;
+        if (!_ready || _openingNatural || _returning || _disposed || _entry is null || !AllowsCreation(natural)) return;
         var entry = _entry;
         if (entry.Return != PersonReturnMode.Browse && !entry.CanDeliver)
         {
@@ -604,6 +607,23 @@
         var choices = PersonDialogResult.ParseSelection(value.GetRawText());
         if (choices.Count != 1 || choices[0].SectionId != entry.SectionId) return ClaySelectReturnDecision.Rejected;
         var choice = choices[0];
+        // Начальная строка используется для заполнения карточки, имя может измениться при создании.
+        var required = _search.Query.ResetEditable() with { Search = null };
+        if (required.LockedFilters.Any(key => !key.Equals("Search", StringComparison.OrdinalIgnoreCase)))
+        {
+            try
+            {
+                if (!await PersonSearchData.CanSelectAsync(Db, required, choice.Id, token))
+                    return ClaySelectReturnDecision.Rejected;
+            }
+            catch (Exception) when (_disposed || token.IsCancellationRequested || !ReferenceEquals(entry, _entry))
+            {
+                return ClaySelectReturnDecision.Stale;
+            }
+            catch (SqlException) { return ClaySelectReturnDecision.Rejected; }
+            if (_disposed || token.IsCancellationRequested || !ReferenceEquals(entry, _entry) || requestId != _requestId)
+                return ClaySelectReturnDecision.Stale;
+        }
         object result = entry.ReturnFormat == "items"
             ? new[] { new { value = choice.Id, label = choice.Label, sectionId = entry.SectionId } }
             : choice.Id;

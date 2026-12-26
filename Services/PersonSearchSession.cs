@@ -62,6 +62,8 @@ public sealed class PersonSearchSession : IDisposable
 
     /// <summary>Последний актуальный запрос завершился SQL-ошибкой.</summary>
     public bool Failed { get; private set; }
+    /// <summary>Пояснение к неверному вводу до чтения данных.</summary>
+    public string? ValidationError { get; private set; }
 
     /// <summary>После повторного чтения страница снова исчезла; поиск можно повторить.</summary>
     public bool RecoveryFailed { get; private set; }
@@ -221,10 +223,11 @@ public sealed class PersonSearchSession : IDisposable
             return true;
         }
         catch (OperationCanceledException) when (pending.IsCancellationRequested) { return false; }
-        catch (SqlException)
+        catch (Exception error) when (error is SqlException or FormatException)
         {
             if (!_disposed && version == _version)
             {
+                ValidationError = error is FormatException ? error.Message : null;
                 Failed = true;
                 Rows = [];
                 TotalCount = 0;

@@ -356,12 +356,19 @@ else
         Update(query => query with
         {
             Themes = enabled == true ? query.Themes ?? query.InitialIds("PersonThemes") ?? [] : null,
-            SubThemes = enabled == true && (query.SubThemes || query.InitialInt("PersonSubThemes", 0) == 1)
+            SubThemes = query.IsLocked("PersonSubThemes") ? query.SubThemes : enabled == true && (query.SubThemes || query.InitialInt("PersonSubThemes", 0) == 1)
         });
     }
     private void SetSubThemes(bool? value)
     {
         if (!SubThemesLocked) Update(query => query with { SubThemes = value == true });
+    }
+
+    private static string AddDefault(string address, string name, string value)
+    {
+        var index = address.IndexOf('?');
+        return index >= 0 && QueryHelpers.ParseQuery(address[index..]).ContainsKey(name)
+            ? address : QueryHelpers.AddQueryString(address, name, value);
     }
 
     private async Task OpenEmployeesAsync()
@@ -378,6 +385,9 @@ else
         var version = _employeesVersion;
         try
         {
+            address = AddDefault(address, "clid", "1");
+            address = AddDefault(address, "UserOur", "true");
+            address = AddDefault(address, "UserStaffMembers", "true");
             address = QueryHelpers.AddQueryString(address, "selectedid", string.Join(',', Query.ResponsibleEmployees ?? []));
             address = QueryHelpers.AddQueryString(address, "returnFormat", "items");
             await AdvancedSearch.OpenRecoverableAsync(address, true, Guid.NewGuid().ToString("N"),
@@ -425,6 +435,7 @@ else
         var version = _themesVersion;
         try
         {
+            address = AddDefault(address, "clid", "8");
             address = QueryHelpers.AddQueryString(address, "selectedid", string.Join(',', Query.Themes ?? []));
             address = QueryHelpers.AddQueryString(address, "returnFormat", "items");
             await AdvancedSearch.OpenRecoverableAsync(address, true, Guid.NewGuid().ToString("N"),
@@ -461,12 +472,14 @@ else
     private void RemoveEmployee(int id)
     {
         if (UsersLocked) return;
+        _employeesVersion++;
         Update(query => query with { ResponsibleEmployees = (query.ResponsibleEmployees ?? []).Where(item => item != id).ToArray() });
     }
 
     private void RemoveTheme(int id)
     {
         if (ThemesLocked) return;
+        _themesVersion++;
         Update(query => query with { Themes = (query.Themes ?? []).Where(item => item != id).ToArray() });
     }
 
