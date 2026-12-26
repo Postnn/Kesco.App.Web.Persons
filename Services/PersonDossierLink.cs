@@ -16,7 +16,9 @@ public sealed record PersonDossierLink(string? Address, string? Error)
 public static class PersonDossierLinks
 {
     private static readonly HashSet<string> KnownLocalRoutes = new(StringComparer.OrdinalIgnoreCase)
-        { "Search", "Search.aspx", "Dossier", "Dossier.aspx", "Employee.aspx", "Card", "Card.aspx", "Card/Index", "Natural", "Natural.aspx", "Natural/Index", "Link", "Link.aspx", "Link/Index" };
+        { "Search", "Search.aspx", "Dossier", "Dossier.aspx", "Employee.aspx", "Card", "Card.aspx", "Card/Index", "Natural", "Natural.aspx", "Natural/Index", "Link", "Link.aspx", "Link/Index",
+          "Juridical", "Juridical.aspx", "Juridical/Index", "Requisites", "Requisites.aspx", "Requisites/Index",
+          "Contact", "Contact.aspx", "Contact/Index", "Synchronize", "Synchronize.aspx", "Synchronize/Index" };
 
     /// <summary>Разрешает FormURL, URI_, URLParameters и специальные пункты 9/10.</summary>
     public static PersonDossierLink Resolve(PersonMenuItem item, int personId, int personType, IConfiguration config,
@@ -75,19 +77,19 @@ public static class PersonDossierLinks
         }
         if (string.IsNullOrWhiteSpace(error) && !string.IsNullOrWhiteSpace(address))
         {
-            if (Uri.TryCreate(address, UriKind.Absolute, out var absolute))
-            {
-                if (absolute.Scheme is not ("http" or "https") || absolute.UserInfo.Length != 0)
-                    error = "Адрес формы не поддерживается.";
-                else
-                    address = absolute.AbsoluteUri;
-            }
-            else if (address.StartsWith('/') && !address.StartsWith("//") && !address.Contains('\\'))
+            if (address.StartsWith('/') && !address.StartsWith("//") && !address.Contains('\\'))
             {
                 var relative = address.TrimStart('/');
                 var route = relative.Split('?', '#')[0];
                 if (!KnownLocalRoutes.Contains(route)) error = $"Локальная форма {route} ещё не перенесена.";
                 else address = new Uri(baseUri, relative).AbsoluteUri;
+            }
+            else if (Uri.TryCreate(address, UriKind.Absolute, out var absolute))
+            {
+                if (absolute.Scheme is not ("http" or "https") || absolute.UserInfo.Length != 0)
+                    error = "Адрес формы не поддерживается.";
+                else
+                    address = absolute.AbsoluteUri;
             }
             else
             {
