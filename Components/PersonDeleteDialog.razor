@@ -7,6 +7,7 @@
 @implements IDisposable
 @inject DbManager PersonsDb
 @inject IDialogService Dialogs
+@inject Microsoft.AspNetCore.Components.Authorization.AuthenticationStateProvider Auth
 
 <MudDialog>
     <DialogContent>
@@ -50,25 +51,33 @@
     private PersonSelectDataSource? _replacementSelect;
     private Func<DbManager, DbManager> _independentFactory = db => db.CreateIndependent();
     private int? _sourceId, _replacementId;
-    private bool _withoutReplacement, _withReplacement;
+    private bool _withoutReplacement, _withReplacement, _confirming;
     private string? _error;
     private readonly ClaySelectOptions _sourceOptions = new() { Label = "Удаляемое лицо", Required = true };
     private readonly ClaySelectOptions _replacementOptions = new() { Label = "Замещающее лицо", Required = true };
     private readonly ClayToolbarButtonOptions _delete = new() { Text = "Удалить", Color = Color.Error, Icon = Icons.Material.Filled.Delete };
     private readonly ClayToolbarButtonOptions _cancel = new() { Text = "Отмена", Icon = Icons.Material.Filled.Close };
 
+    /// <summary>Лицо, из досье которого открыто удаление.</summary>
+    [Parameter] public int? PersonId { get; set; }
     [CascadingParameter] private IMudDialogInstance Dialog { get; set; } = null!;
     [Inject(Key = "DS_user")] private DbManager UsersDb { get; set; } = null!;
     [Inject] private PersonSelectDataSource SourceSelect { get; set; } = null!;
     [Inject] private Func<DbManager, DbManager>? IndependentFactory { get; set; }
-    private bool CanExecute => _session?.CanExecute == true && !_session.Uncertain;
+    private bool CanExecute => !_confirming && _session?.CanExecute == true && !_session.Uncertain;
 
     /// <inheritdoc />
-    protected override void OnInitialized()
+    protected override async Task OnInitializedAsync()
     {
         var independent = IndependentFactory ?? _independentFactory;
         _replacementSelect = new PersonSelectDataSource(independent(PersonsDb));
-        _session = new PersonDeleteSession(PersonsDb, independent(PersonsDb), UsersDb, replacementFactory: independent);
+        var principal = (await Auth.GetAuthenticationStateAsync()).User.Identity?.Name;
+        _session = new PersonDeleteSession(PersonsDb, independent(PersonsDb), UsersDb, principal, independent);
+        if (PersonId is > 0)
+        {
+            _sourceId = PersonId;
+            await _session.SetSourceAsync(PersonId);
+        }
     }
 
     private async Task ChangeSourceAsync(int? value)
@@ -91,6 +100,7 @@
         if (value)
         {
             _withReplacement = false;
+            _replacementId = null;
             _session?.SetMode(PersonDeleteMode.WithoutReplacement);
         }
         else if (!_withReplacement) _session?.SetMode(PersonDeleteMode.Unspecified);
@@ -109,23 +119,28 @@
 
     private async Task RequestDeleteAsync()
     {
-        if (_session?.CreateConfirmation() is not { } preview) return;
-        var source = preview.Confirmation.Source;
-        var replacement = preview.Confirmation.Replacement;
-        var message = $"Удалить лицо «{source.Nickname}»?";
-        if (replacement is not null) message += $" Заместить лицом «{replacement.Nickname}».";
-        if (preview.DifferentPersonTypeWarning) message += " Реквизиты удаляемого лица будут удалены.";
-        var dialog = await Dialogs.ShowExAsync<ConfirmDialog>("Удаление лица",
-            new DialogParameters<ConfirmDialog>
-            {
-                { item => item.Title, "Удаление лица" }, { item => item.Message, message },
-                { item => item.ConfirmText, "Удалить" }, { item => item.CancelText, "Отмена" }
-            }, new DialogOptionsEx { DragMode = MudDialogDragMode.Simple, BackdropClick = false });
-        if ((await dialog.Result).Canceled) return;
-        var result = await _session.ExecuteAsync();
-        if (result.Status == PersonDeleteStatus.Ready)
-            Dialog.Close(DialogResult.Ok(result.ReplacementPersonId ?? 0));
-        else if (!_session.Uncertain) _error = "Удаление не выполнено: права, статус или стороны изменились.";
+        if (_confirming || _session?.CreateConfirmation() is not { } preview) return;
+        _confirming = true;
+        try
+        {
+            var source = preview.Confirmation.Source;
+            var replacement = preview.Confirmation.Replacement;
+            var message = $"Удалить лицо «{source.Nickname}»?";
+            if (replacement is not null) message += $" Заместить лицом «{replacement.Nickname}».";
+            if (preview.DifferentPersonTypeWarning) message += " Реквизиты удаляемого лица будут удалены.";
+            var dialog = await Dialogs.ShowExAsync<ConfirmDialog>("Удаление лица",
+                new DialogParameters<ConfirmDialog>
+                {
+                    { item => item.Title, "Удаление лица" }, { item => item.Message, message },
+                    { item => item.ConfirmText, "Удалить" }, { item => item.CancelText, "Отмена" }
+                }, new DialogOptionsEx { DragMode = MudDialogDragMode.Simple, BackdropClick = false });
+            if ((await dialog.Result).Canceled) return;
+            var result = await _session.ExecuteAsync();
+            if (result.Status == PersonDeleteStatus.Ready)
+                Dialog.Close(DialogResult.Ok(result.ReplacementPersonId ?? 0));
+            else if (!_session.Uncertain) _error = "Удаление не выполнено: права, статус или стороны изменились.";
+        }
+        finally { _confirming = false; }
     }
 
     private void Cancel() => Dialog.Cancel();

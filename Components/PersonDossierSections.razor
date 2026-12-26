@@ -1158,7 +1158,7 @@ else
         var access = await PersonAccessData.ReadSnapshotAsync(Persons, PersonId);
         if (access is null || !PersonAccessPolicy.CanDeletePerson(access.Level, access.Verified)) return;
         var dialog = await Dialogs.ShowExAsync<PersonDeleteDialog>("Удаление лица",
-            new DialogParameters<PersonDeleteDialog>(),
+            new DialogParameters<PersonDeleteDialog> { { item => item.PersonId, PersonId } },
             new DialogOptionsEx { DragMode = MudDialogDragMode.Simple, BackdropClick = false });
         if (await dialog.Result is not { Canceled: false, Data: int replacementId }) return;
         if (replacementId > 0) Navigation.NavigateTo($"Dossier?id={replacementId}");

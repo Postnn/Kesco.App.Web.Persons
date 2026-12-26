@@ -14,6 +14,7 @@ public sealed class PersonDeleteSession : IDisposable
     private CancellationTokenSource? _sourceCts;
     private CancellationTokenSource? _replacementCts;
     private bool _disposed;
+    private bool _completed;
 
     /// <summary>Создаёт сессию с независимыми чтениями сторон.</summary>
     public PersonDeleteSession(DbManager sourcePersons, DbManager replacementPersons,
@@ -53,7 +54,7 @@ public sealed class PersonDeleteSession : IDisposable
     public PersonDeletePreview? ConfirmationPreview { get; private set; }
 
     /// <summary>Проверяет возможность перейти к подтверждению.</summary>
-    public bool CanExecute => ExecutionAllowed && !Executing && !Uncertain && !LoadingSource && !LoadingReplacement &&
+    public bool CanExecute => ExecutionAllowed && !_disposed && !_completed && !Executing && !Uncertain && !LoadingSource && !LoadingReplacement &&
         SourcePreview is { CanDelete: true } && Mode != PersonDeleteMode.Unspecified &&
         (Mode != PersonDeleteMode.WithReplacement || ReplacementPreview is not null) &&
         (Mode != PersonDeleteMode.WithoutReplacement || ReplacementId is null);
@@ -65,6 +66,7 @@ public sealed class PersonDeleteSession : IDisposable
         SourceId = value;
         SourcePreview = null;
         Invalidate();
+        CancelSource();
         if (value is not > 0) return Task.CompletedTask;
         LoadingSource = true;
         return LoadSourceAsync(value.Value);
@@ -77,6 +79,7 @@ public sealed class PersonDeleteSession : IDisposable
         ReplacementId = value;
         ReplacementPreview = null;
         Invalidate();
+        CancelReplacement();
         if (value is not > 0) return Task.CompletedTask;
         LoadingReplacement = true;
         return LoadReplacementAsync(value.Value);
@@ -88,6 +91,10 @@ public sealed class PersonDeleteSession : IDisposable
         if (Mode == value) return;
         Mode = value;
         Invalidate();
+        if (value != PersonDeleteMode.WithoutReplacement) return;
+        ReplacementId = null;
+        ReplacementPreview = null;
+        CancelReplacement();
     }
 
     /// <summary>Формирует снимок подтверждения из текущих сторон без вызова записи.</summary>
@@ -114,7 +121,12 @@ public sealed class PersonDeleteSession : IDisposable
         {
             var result = await PersonDeleteData.ExecuteConfirmedAsync(_sourcePersons, _users,
                 _windowsPrincipal, preview.Confirmation);
-            if (result.Status == PersonDeleteStatus.Ready) Result = result.ReplacementPersonId;
+            if (result.Status == PersonDeleteStatus.Ready)
+            {
+                Result = result.ReplacementPersonId;
+                _completed = true;
+                ConfirmationPreview = null;
+            }
             return result;
         }
         catch (Exception)
@@ -148,9 +160,9 @@ public sealed class PersonDeleteSession : IDisposable
     private async Task LoadReplacementAsync(int personId)
     {
         var cts = _replacementCts = new CancellationTokenSource();
-        using var persons = _replacementFactory(_replacementPersons);
         try
         {
+            using var persons = _replacementFactory(_replacementPersons);
             var party = await PersonDeleteData.ReadPartyAsync(persons, personId, cts.Token);
             if (_replacementCts == cts && !cts.IsCancellationRequested) ReplacementPreview = party;
         }
@@ -170,11 +182,18 @@ public sealed class PersonDeleteSession : IDisposable
     {
         ConfirmationPreview = null;
         Result = null;
-        Uncertain = false;
+    }
+
+    private void CancelSource()
+    {
         _sourceCts?.Cancel();
         _sourceCts?.Dispose();
         _sourceCts = null;
         LoadingSource = false;
+    }
+
+    private void CancelReplacement()
+    {
         _replacementCts?.Cancel();
         _replacementCts?.Dispose();
         _replacementCts = null;
@@ -187,5 +206,7 @@ public sealed class PersonDeleteSession : IDisposable
         if (_disposed) return;
         _disposed = true;
         Invalidate();
+        CancelSource();
+        CancelReplacement();
     }
 }
