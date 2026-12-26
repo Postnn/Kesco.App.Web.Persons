@@ -68,7 +68,7 @@
     {
         var independent = IndependentFactory ?? _independentFactory;
         _replacementSelect = new PersonSelectDataSource(independent(PersonsDb));
-        _session = new PersonDeleteSession(PersonsDb, independent(PersonsDb), UsersDb);
+        _session = new PersonDeleteSession(PersonsDb, independent(PersonsDb), UsersDb, replacementFactory: independent);
     }
 
     private async Task ChangeSourceAsync(int? value)

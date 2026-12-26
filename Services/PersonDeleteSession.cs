@@ -8,6 +8,7 @@ public sealed class PersonDeleteSession : IDisposable
 {
     private readonly DbManager _sourcePersons;
     private readonly DbManager _replacementPersons;
+    private readonly Func<DbManager, DbManager> _replacementFactory;
     private readonly DbManager _users;
     private readonly string? _windowsPrincipal;
     private CancellationTokenSource? _sourceCts;
@@ -16,10 +17,11 @@ public sealed class PersonDeleteSession : IDisposable
 
     /// <summary>Создаёт сессию с независимыми чтениями сторон.</summary>
     public PersonDeleteSession(DbManager sourcePersons, DbManager replacementPersons,
-        DbManager users, string? windowsPrincipal = null)
+        DbManager users, string? windowsPrincipal = null, Func<DbManager, DbManager>? replacementFactory = null)
     {
         _sourcePersons = sourcePersons;
         _replacementPersons = replacementPersons;
+        _replacementFactory = replacementFactory ?? (db => db.CreateIndependent());
         _users = users;
         _windowsPrincipal = windowsPrincipal;
         ExecutionAllowed = PersonDeleteWriteGate.IsAllowed(users);
@@ -146,9 +148,10 @@ public sealed class PersonDeleteSession : IDisposable
     private async Task LoadReplacementAsync(int personId)
     {
         var cts = _replacementCts = new CancellationTokenSource();
+        using var persons = _replacementFactory(_replacementPersons);
         try
         {
-            var party = await PersonDeleteData.ReadPartyAsync(_replacementPersons, personId, cts.Token);
+            var party = await PersonDeleteData.ReadPartyAsync(persons, personId, cts.Token);
             if (_replacementCts == cts && !cts.IsCancellationRequested) ReplacementPreview = party;
         }
         catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
