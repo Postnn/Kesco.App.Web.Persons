@@ -11,6 +11,7 @@
 @using Microsoft.AspNetCore.WebUtilities
 @using Microsoft.Data.SqlClient
 @implements IDisposable
+@inject IServiceProvider Services
 
 @if (ShowMainMenu && _readSucceeded)
 {
@@ -21,7 +22,14 @@
             <MudMenuItem Disabled="@(!ConfiguredLink("URI_natural_form").Available)" OnClick="@(() => CreateAsync("URI_natural_form", "natural"))"
                          Title="@ConfiguredLink("URI_natural_form").Error">Новое физическое лицо</MudMenuItem>
             <MudMenuItem OnClick="SearchAsync">Поиск лица</MudMenuItem>
+            <MudMenuItem Disabled="@(_archive is null || _archive.Uncertain || _documentAction is not null)"
+                         OnClick="OpenArchiveAsync">Документы</MudMenuItem>
             <MudMenuItem OnClick="PrintAsync">Печать</MudMenuItem>
+            @if (_businessProject)
+            {
+                <MudMenuItem Disabled="@(_documentAction is not null || RequisitesAddress is null)"
+                             OnClick="PrintRequisitesAsync">Реквизиты</MudMenuItem>
+            }
             @if (_access is not null && PersonAccessPolicy.CanDeletePerson(_access.Level, _access.Verified))
             {
                 <MudMenuItem OnClick="OpenDeleteAsync">Удалить</MudMenuItem>
@@ -81,12 +89,16 @@ else if (_message is not null)
 }
 else
 {
+    @if (_readSucceeded && _access is not null && CurrentUser.Id > 0)
+    {
+        <PersonReceivableSummary @key="_version" Access="_access" Actor="CurrentUser" />
+    }
     @foreach (var state in _states)
     {
         var definition = state.Data.Definition;
         var caption = Caption(definition.CaptionKey, definition.Caption);
         if (state.Data.Rows.Count == 0 && definition.ViewName is "Info" or "Props") continue;
-        <div data-section-id="@definition.Id">
+        <div data-section-id="@definition.Id" data-print-hidden="@(!state.Available ? "true" : "false")">
             <ClayFilterSection Options="new() { Label = caption }">
                 <Header>
                     <div class="clay-filter-section__header-command">
@@ -416,6 +428,16 @@ else
     private int? _createdPersonId;
     private bool _showReload;
     private int _version;
+    private PersonArchiveSession? _archive;
+    private CancellationTokenSource? _documentAction;
+    private bool _businessProject;
+
+    /// <inheritdoc />
+    protected override void OnInitialized()
+    {
+        if (Services.GetService<IPersonArchiveClient>() is { } client)
+            _archive = new PersonArchiveSession(client);
+    }
     private CancellationTokenSource? _deleteOwner;
     private bool _loadPending;
     private bool _disposed;
@@ -469,6 +491,7 @@ else
         _pending?.Cancel();
         CancelRefreshes();
         _deleteOwner?.Cancel();
+        _documentAction?.Cancel();
         _version++;
         _cardOperationVersion++;
         _editorOperationVersion++;
@@ -562,6 +585,7 @@ else
                 await InvalidateDossierAsync(snapshot.Found ? "Лицо недоступно." : "Лицо не найдено.");
                 return false;
             }
+            _businessProject = snapshot.BusinessProject;
             _access = snapshot.Access;
             _readSucceeded = true;
             _message = null;
@@ -613,6 +637,7 @@ else
     {
         CancelRefreshes();
         _responsibleVersion++;
+        _documentAction?.Cancel();
         _access = null;
         _readSucceeded = false;
         _states.Clear();
@@ -692,6 +717,7 @@ else
         _pending?.Cancel();
         CancelRefreshes();
         _deleteOwner?.Cancel();
+        _documentAction?.Cancel();
         _version++;
         _editorOperationVersion++;
         var version = _version;
@@ -791,6 +817,7 @@ else
                 await ReloadCoreAsync();
                 return;
             }
+            _businessProject = snapshot.BusinessProject;
             var next = snapshot.Sections.SingleOrDefault();
             state.Available = next is not null && PersonAccessPolicy.CanUseSection(snapshot.Access.Level,
                 snapshot.Access.Verified, next.Definition.MinLevelChecked, next.Definition.MinLevelNotChecked);
@@ -1185,7 +1212,59 @@ else
             await InvalidateDossierAsync("Лицо удалено. Закройте окно досье.");
     }
 
-    private async Task PrintAsync() => await JS.InvokeVoidAsync("window.print");
+    private string? RequisitesAddress =>
+        Uri.TryCreate(Config["URI_store_person"], UriKind.Absolute, out var url) &&
+        url.Scheme is "http" or "https" && url.UserInfo.Length == 0 &&
+        !QueryHelpers.ParseQuery(url.Query).ContainsKey("personId")
+            ? QueryHelpers.AddQueryString(url.AbsoluteUri, "personId", PersonId.ToString()) : null;
+
+    private Task PrintRequisitesAsync() => RunDocumentActionAsync(false);
+    private Task OpenArchiveAsync() => RunDocumentActionAsync(true);
+
+    private async Task RunDocumentActionAsync(bool archive)
+    {
+        if (_disposed || !_readSucceeded || !ShowMainMenu || _documentAction is not null ||
+            (archive ? _archive is null || _archive.Uncertain : !_businessProject || RequisitesAddress is null)) return;
+        var id = PersonId;
+        using var pending = _documentAction = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+        var token = pending.Token;
+        try
+        {
+            var (access, project) = await PersonAccessData.ReadDossierAccessAsync(Persons, id, token);
+            if (token.IsCancellationRequested) return;
+            if (access is null || access.PersonId != id || access.Level == PersonAccessLevel.None)
+            {
+                await InvalidateDossierAsync("Лицо недоступно.");
+                return;
+            }
+            _businessProject = project;
+            if (!archive)
+            {
+                if (project && RequisitesAddress is { } address &&
+                    !await Windows.OpenAsync(address, $"_storePerson{id}", token) && !token.IsCancellationRequested)
+                    Snackbar.Add("Не удалось открыть реквизиты.", Severity.Error);
+                return;
+            }
+            var status = await _archive!.SearchAsync(id, token);
+            if (token.IsCancellationRequested) return;
+            if (status == PersonArchiveStatus.Error)
+                Snackbar.Add("Ошибка взаимодействия с архивом документов!", Severity.Error);
+            if (status == PersonArchiveStatus.Unknown)
+                Snackbar.Add("Ответ архива не получен. Перед повтором проверьте результат.", Severity.Warning);
+        }
+        catch (Exception) when (token.IsCancellationRequested) { }
+        catch (Exception) { Snackbar.Add("Не удалось выполнить команду досье.", Severity.Error); }
+        finally
+        {
+            _documentAction = null;
+        }
+    }
+
+    private async Task PrintAsync()
+    {
+        if (!_disposed && _readSucceeded && ShowMainMenu)
+            await JS.InvokeVoidAsync("window.print");
+    }
     private async Task ToggleChangesAsync()
     {
         _showChanges = !_showChanges;

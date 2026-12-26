@@ -13,6 +13,23 @@
 @inject IConfiguration Config
 
 <PageTitle>@_title</PageTitle>
+<HeadContent>
+    <style>
+        @@media print {
+            html, body, .mud-layout, .entity-form-main, .clay-entity-form-layout,
+            .clay-entity-form, .clay-entity-form-content, .clay-filter-section__body {
+                display: block !important;
+                height: auto !important;
+                max-height: none !important;
+                overflow: visible !important;
+            }
+            .clay-form-toolbar, .clay-entity-form-footer, [data-print-hidden="true"],
+            .mud-popover, .clay-entity-form-content button { display: none !important; }
+            .clay-filter-section__header { break-after: avoid; }
+            .clay-filter-section__body { overflow-wrap: anywhere; }
+        }
+    </style>
+</HeadContent>
 <ClayPageHeader Title="@_title" />
 <ClayEntityForm Loading="_loading" LoadingText="Загрузка досье…" ToolbarVisible="false">
     <ChildContent>

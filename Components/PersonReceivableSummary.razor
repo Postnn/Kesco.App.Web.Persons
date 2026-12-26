@@ -1,0 +1,105 @@
+@using Clayzor.Lib.DALC
+@using Clayzor.Lib.Entities.Inventory
+@using Clayzor.Lib.Entities.Persons
+@using Clayzor.Lib.Web.Controls.Services
+@implements IDisposable
+@inject IServiceProvider Services
+@inject IConfiguration Config
+@inject ClayFormWindowService Windows
+
+@if (_error is not null)
+{
+    <MudAlert Severity="Severity.Warning">@_error</MudAlert>
+}
+@if (_summary is not null)
+{
+    <div>
+        <span>Дебиторская задолженность: </span>
+        @if (ReportAddress is not null)
+        {
+            <span>@_summary.Description</span>
+            <ClayButton Icon="@Icons.Material.Filled.Assessment" Text="Отчёт" Disabled="_opening" OnClick="OpenReportAsync" />
+        }
+        else
+        {
+            <span>@_summary.Description</span>
+        }
+    </div>
+}
+
+@code {
+    /// <summary>Проверенный снимок текущего досье.</summary>
+    [Parameter, EditorRequired] public PersonAccessSnapshot Access { get; set; } = null!;
+    /// <summary>Текущий сотрудник.</summary>
+    [Parameter, EditorRequired] public Employee Actor { get; set; } = null!;
+    [Inject(Key = "DS_person")] private DbManager Persons { get; set; } = null!;
+    private CancellationTokenSource? _pending;
+    private PersonReceivable? _summary;
+    private string? _error;
+    private bool _opening;
+    private (int Id, int Actor, PersonAccessLevel Level) _owner;
+
+    private string? ReportAddress =>
+        _summary?.ReportAllowed == true && Uri.TryCreate(Config["URI_Report"], UriKind.Absolute, out var report) &&
+        report.Scheme is "http" or "https" && report.UserInfo.Length == 0 && report.Query.Length == 0 && report.Fragment.Length == 0
+            ? $"{report.AbsoluteUri}?/Buh/Receivables&rc:parameters=false&rs:ClearSession=true&PersonId={Access.PersonId}"
+            : null;
+
+    /// <inheritdoc />
+    protected override Task OnParametersSetAsync()
+    {
+        var owner = (Access.PersonId, Actor.Id, Access.Level);
+        if (_owner == owner) return Task.CompletedTask;
+        _owner = owner;
+        _opening = false;
+        return ReadAsync(false);
+    }
+
+    private async Task OpenReportAsync()
+    {
+        if (_opening || ReportAddress is null) return;
+        _opening = true;
+        var owner = _owner;
+        try { await ReadAsync(true); }
+        finally { if (owner == _owner) _opening = false; }
+    }
+
+    private async Task ReadAsync(bool open)
+    {
+        _pending?.Cancel();
+        using var pending = _pending = new CancellationTokenSource();
+        var token = pending.Token;
+        var access = Access;
+        var actor = Actor;
+        _summary = null;
+        _error = null;
+        try
+        {
+            if (access.Level == PersonAccessLevel.None || actor.Id <= 0) return;
+            if (open)
+            {
+                var current = await PersonAccessData.ReadSnapshotAsync(Persons, access.PersonId, token);
+                if (token.IsCancellationRequested) return;
+                if (current is null || current.Level == PersonAccessLevel.None || current.PersonId != access.PersonId)
+                    throw new UnauthorizedAccessException();
+                access = current;
+            }
+            var accounting = Services.GetRequiredKeyedService<DbManager>("DS_Buh");
+            var summary = await PersonReceivable.ReadAsync(accounting, access, actor, token);
+            if (token.IsCancellationRequested) return;
+            _summary = summary;
+            if (open && ReportAddress is { } address &&
+                !await Windows.OpenAsync(address, $"receivable_{access.PersonId}", token) && !token.IsCancellationRequested)
+                _error = "Не удалось открыть отчёт.";
+        }
+        catch (Exception) when (token.IsCancellationRequested) { }
+        catch (Exception)
+        {
+            _error = "Сведения о задолженности недоступны.";
+        }
+        finally { if (_pending == pending) _pending = null; }
+    }
+
+    /// <inheritdoc />
+    public void Dispose() => _pending?.Cancel();
+}
