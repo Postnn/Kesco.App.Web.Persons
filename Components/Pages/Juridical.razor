@@ -303,6 +303,7 @@
     private async Task ChangeBankMode(bool value)
     {
         if (_card is null || value == _bankMode) return;
+        var version = _operationVersion;
         if (!value && HasBankFields())
         {
             var parameters = new DialogParameters<ConfirmDialog>
@@ -313,7 +314,7 @@
             };
             var dialog = await Dialogs.ShowExAsync<ConfirmDialog>("Отключение банковского режима", parameters,
                 new DialogOptionsEx { DragMode = MudDialogDragMode.Simple, BackdropClick = false });
-            if (await dialog.Result is { Canceled: true }) return;
+            if (await dialog.Result is { Canceled: true } || version != _operationVersion) return;
             _bank.SetMode(_card, false, true);
         }
         else _bank.SetMode(_card, value, false);

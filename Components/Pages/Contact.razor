@@ -72,6 +72,7 @@
 
 @code {
     private readonly CancellationTokenSource _lifetime = new();
+    private CancellationTokenSource _operationLifetime = new();
     private readonly ClayToolbarButtonOptions _accept = new() { Text = "ОК", Icon = Icons.Material.Filled.Check, Color = Color.Primary, Variant = Variant.Filled };
     private readonly ClayToolbarButtonOptions _delete = new() { Text = "Удалить", Icon = Icons.Material.Filled.Delete, Color = Color.Error };
     private readonly ClayToolbarButtonOptions _cancel = new() { Text = "Отмена", Icon = Icons.Material.Filled.Cancel };
@@ -124,6 +125,9 @@
     {
         if (_sourceAddress == Navigation.Uri) return;
         _sourceAddress = Navigation.Uri;
+        _operationLifetime.Cancel();
+        _operationLifetime.Dispose();
+        _operationLifetime = new();
         _operationVersion++;
         _savedValue = null;
         _saveUncertain = false;
@@ -155,11 +159,13 @@
         try
         {
             var login = (await Auth.GetAuthenticationStateAsync()).User.Identity?.Name;
-            CurrentUser = await Employee.GetCurrentWithRolesAsync(Users, login, _lifetime.Token);
+            var currentUser = await Employee.GetCurrentWithRolesAsync(Users, login, _lifetime.Token);
             if (version != _operationVersion) return;
-            if (CurrentUser is null) { _error = "Не удалось подтвердить текущего сотрудника."; return; }
-            _types = await PersonContactData.ReadTypesAsync(Persons, _request.TypeIds, _request.CategoryIds, _lifetime.Token);
+            if (currentUser is null) { _error = "Не удалось подтвердить текущего сотрудника."; return; }
+            var types = await PersonContactData.ReadTypesAsync(Persons, _request.TypeIds, _request.CategoryIds, _lifetime.Token);
             if (version != _operationVersion) return;
+            CurrentUser = currentUser;
+            _types = types;
             var model = await PersonContactData.ReadAsync(Persons, _request.ContactId, _request.PersonId, _lifetime.Token);
             if (version != _operationVersion) return;
             if (model is null) { _error = "Контакт или владелец не найден либо недоступен."; return; }
@@ -288,6 +294,7 @@
         }
         if (_busy || !_ready || _model is null || !CanWrite || _saveUncertain) return;
         var version = _operationVersion;
+        var token = _operationLifetime.Token;
         _busy = true;
         _error = null;
         try
@@ -300,11 +307,12 @@
                 if (errors.Count > 0) { _error = string.Join(" ", errors); return new PersonSaveOperationResult(PersonSaveStatus.Denied, 0, [], "Validation"); }
                 var login = (await Auth.GetAuthenticationStateAsync()).User.Identity?.Name;
                 return await PersonContactData.SaveAsync(Persons, Users, login, _model.OwnerPersonId, _model, token);
-            }, _lifetime.Token);
+            }, token);
             if (result is null || result.Stage == "Validation" || version != _operationVersion) return;
             if (result.Status != PersonSaveStatus.Saved) { _error = "Контакт не сохранён: владелец или строка изменились либо недостаточно прав."; return; }
-            var confirmed = await PersonContactData.ReadAsync(Persons, result.NewId, _model.OwnerPersonId, _lifetime.Token);
-            if (confirmed is null || version != _operationVersion)
+            var confirmed = await PersonContactData.ReadAsync(Persons, result.NewId, _model.OwnerPersonId, token);
+            if (version != _operationVersion) return;
+            if (confirmed is null)
             {
                 _saveUncertain = true;
                 _error = "Контакт сохранён, но подтверждающее чтение не удалось. Повторная запись запрещена.";
@@ -315,7 +323,15 @@
             _savedValue = _request!.DocView ? PersonContactRules.DocViewValue(command) : command;
             await ReturnAsync(_savedValue);
         }
-        catch (SqlException) { _saveUncertain = true; _error = "Исход записи неизвестен. Не повторяйте сохранение до проверки результата."; }
+        catch (SqlException)
+        {
+            if (version == _operationVersion)
+            {
+                _saveUncertain = true;
+                _error = "Исход записи неизвестен. Не повторяйте сохранение до проверки результата.";
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested || version != _operationVersion) { }
         finally { if (version == _operationVersion) _busy = false; }
     }
 
@@ -329,6 +345,8 @@
             return;
         }
         var version = _operationVersion;
+        var token = _operationLifetime.Token;
+        var model = _model with { };
         _busy = true;
         try
         {
@@ -341,19 +359,24 @@
                 new DialogOptionsEx { DragMode = MudDialogDragMode.Simple, BackdropClick = false });
             if ((await dialog.Result).Canceled || version != _operationVersion) return;
             var login = (await Auth.GetAuthenticationStateAsync()).User.Identity?.Name;
-            var result = await PersonContactData.DeleteAsync(Persons, Users, login, _model.OwnerPersonId, _model, _lifetime.Token);
+            var result = await PersonContactData.DeleteAsync(Persons, Users, login, model.OwnerPersonId, model, token);
+            if (version != _operationVersion) return;
             if (result.Status == PersonSaveStatus.Saved)
             {
-                _savedValue = _request!.DocView ? PersonContactRules.DocViewValue(_model) : _model with { };
+                _savedValue = _request!.DocView ? PersonContactRules.DocViewValue(model) : model with { };
                 await ReturnAsync(_savedValue);
             }
             else _error = "Контакт не удалён: владелец, версия или строка изменились.";
         }
         catch (SqlException)
         {
-            _saveUncertain = true;
-            _error = "Исход удаления неизвестен. Повторные команды заблокированы до сверки.";
+            if (version == _operationVersion)
+            {
+                _saveUncertain = true;
+                _error = "Исход удаления неизвестен. Повторные команды заблокированы до сверки.";
+            }
         }
+        catch (OperationCanceledException) when (token.IsCancellationRequested || version != _operationVersion) { }
         finally { if (version == _operationVersion) _busy = false; }
     }
 
@@ -364,7 +387,8 @@
         try
         {
             var sent = _dialog.Return == PersonReturnMode.Clay && _request!.DocView
-                ? await JS.InvokeAsync<bool>("claySelectAdvancedSearch.returnValue", _lifetime.Token, _requestId, value)
+                ? await JS.InvokeAsync<bool>("claySelectAdvancedSearch.returnValue", _lifetime.Token, _requestId,
+                    _dialog.ReturnFormat == "items" ? new[] { value } : value)
                 : value is PersonContact contact && !_request!.DocView
                     ? await PersonEditorResult.ReturnAsync(JS, Navigation, Config, _dialog, _requestId,
                         contact.Id, contact.OwnerPersonId, contact.ContactText, _dialog.SectionId, _lifetime.Token)
@@ -386,6 +410,8 @@
         _disposed = true;
         _previewVersion++;
         _linkSource?.Dispose();
+        _operationLifetime.Cancel();
+        _operationLifetime.Dispose();
         _lifetime.Cancel();
         _lifetime.Dispose();
     }

@@ -72,6 +72,7 @@
     private readonly ClayTextBoxOptions _address = new() { Label = "Юридический адрес", MaxLength = 300, Immediate = true };
     private readonly ClayTextBoxOptions _addressLat = new() { Label = "Юридический адрес (латиница)", MaxLength = 300, Immediate = true };
     private readonly CancellationTokenSource _lifetime = new();
+    private CancellationTokenSource _operationLifetime = new();
     private ClayConfirmedDateInput _fromDate = null!;
     private ClayConfirmedDateInput _toDate = null!;
     private JuridicalCardForSave? _card;
@@ -135,6 +136,9 @@
         var address = Navigation.Uri;
         if (_sourceAddress == address) return;
         _sourceAddress = address;
+        _operationLifetime.Cancel();
+        _operationLifetime.Dispose();
+        _operationLifetime = new();
         _operationVersion++;
         _savedValue = null;
         _saveUncertain = false;
@@ -168,11 +172,12 @@
         _error = null;
         try
         {
-            _loaded = await JuridicalPersonData.ReadAsync(Persons, _request.CardId, _request.PersonId,
+            var loaded = await JuridicalPersonData.ReadAsync(Persons, _request.CardId, _request.PersonId,
                 true, _request.AreaId, _lifetime.Token);
             if (version != _operationVersion) return;
-            if (_loaded is null) { _error = "Лицо или версия не найдены либо принадлежат другому владельцу."; return; }
-            _card = _loaded.Card;
+            if (loaded is null) { _error = "Лицо или версия не найдены либо принадлежат другому владельцу."; return; }
+            _loaded = loaded;
+            _card = loaded.Card;
             _forms = (await FormData.GetAllAsync(_lifetime.Token)).ToArray();
             if (version != _operationVersion) return;
             InitializePrefixes();
@@ -215,6 +220,7 @@
             return;
         }
         var operationVersion = _operationVersion;
+        var token = _operationLifetime.Token;
         _busy = true;
         _error = null;
         try
@@ -227,7 +233,7 @@
                     _request?.OperationTypeId != 0, token);
                 return result.Status == PersonSaveStatus.Issues
                     ? await ConfirmIssuesAsync(result.Issues, command, token) : result;
-            }, _lifetime.Token);
+            }, token);
             if (operation is null || operationVersion != _operationVersion) return;
             if (operation.Status == PersonSaveStatus.Saved)
             {
@@ -241,19 +247,29 @@
         }
         catch (PersonSaveUnknownOutcomeException)
         {
-            _saveUncertain = true;
-            _error = "Исход записи неизвестен. Не повторяйте сохранение.";
+            if (operationVersion == _operationVersion)
+            {
+                _saveUncertain = true;
+                _error = "Исход записи неизвестен. Не повторяйте сохранение.";
+            }
         }
-        catch (SqlException) { _error = "Не удалось сохранить реквизиты. Подробности ошибки приведены выше."; }
+        catch (SqlException)
+        {
+            if (operationVersion == _operationVersion)
+                _error = "Не удалось сохранить реквизиты. Подробности ошибки приведены выше.";
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested || operationVersion != _operationVersion) { }
         finally { if (operationVersion == _operationVersion) _busy = false; }
     }
 
     private async Task<PersonSaveOperationResult> ConfirmIssuesAsync(IReadOnlyList<PersonSaveIssue> issues,
         JuridicalCardForSave command, CancellationToken token)
     {
+        var operationVersion = _operationVersion;
         var login = (await Auth.GetAuthenticationStateAsync()).User.Identity?.Name;
         var currentUser = await Employee.GetCurrentWithRolesAsync(Users, login, token);
-        if (currentUser is null || _card is null) return new(PersonSaveStatus.Denied, 0, [], "Card");
+        if (currentUser is null || _card is null || operationVersion != _operationVersion)
+            return new(PersonSaveStatus.Denied, 0, [], "Card");
         var snapshot = PersonDuplicatePolicy.Snapshot(EditorFields(_card));
         var parameters = new DialogParameters<PersonDuplicatesDialog>
         {
@@ -264,8 +280,9 @@
         var dialog = await Dialogs.ShowExAsync<PersonDuplicatesDialog>("Найдены совпадения лиц", parameters,
             new DialogOptionsEx { DragMode = MudDialogDragMode.Simple, BackdropClick = false });
         if (await dialog.Result is not { Canceled: false, Data: PersonDuplicateDecision decision } ||
-            decision.Outcome == PersonDuplicateOutcome.Existing)
+            decision.Outcome == PersonDuplicateOutcome.Existing || operationVersion != _operationVersion)
             return new(PersonSaveStatus.Denied, 0, [], "DuplicateCanceled");
+        token.ThrowIfCancellationRequested();
         var confirmation = new PersonSaveConfirmation(command.КодЛица, snapshot,
             PersonDuplicatePolicy.Snapshot(EditorFields(_card)), issues);
         return await PersonCardSaveData.SaveAsync(Persons, Users, login, command, confirmation,
@@ -291,7 +308,7 @@
                 SavedRecord record when _dialog is not null => await PersonEditorResult.ReturnAsync(JS, Navigation,
                     Config, _dialog, _requestId, record.Id, record.PersonId, record.Label, record.SectionId, _lifetime.Token),
                 JuridicalCardForSave local when _dialog?.Return == PersonReturnMode.Clay =>
-                    await JS.InvokeAsync<bool>("claySelectAdvancedSearch.returnValue", _lifetime.Token, _requestId, LocalValue(local)),
+                    await JS.InvokeAsync<bool>("claySelectAdvancedSearch.returnValue", _lifetime.Token, _requestId, ClayLocalValue(local)),
                 JuridicalCardForSave local => await ClayDialogResult.ReturnAsync(JS, Navigation, Config,
                     LocalValue(local), false),
                 _ => false
@@ -311,6 +328,8 @@
             return;
         }
         var operationVersion = _operationVersion;
+        var token = _operationLifetime.Token;
+        var card = Clone(_card);
         _busy = true;
         try
         {
@@ -325,19 +344,24 @@
             if ((await dialog.Result).Canceled || operationVersion != _operationVersion) return;
             var login = (await Auth.GetAuthenticationStateAsync()).User.Identity?.Name;
             var result = await JuridicalPersonData.DeleteAsync(Persons, Users, login,
-                _card.КодКарточки, _card.КодЛица, _lifetime.Token);
+                card.КодКарточки, card.КодЛица, token);
+            if (operationVersion != _operationVersion) return;
             if (result.Status == PersonSaveStatus.Saved)
             {
-                _savedValue = new SavedRecord(_card.КодКарточки, _card.КодЛица, _card.Кличка ?? "", _dialog?.SectionId);
+                _savedValue = new SavedRecord(card.КодКарточки, card.КодЛица, card.Кличка ?? "", _dialog?.SectionId);
                 await DeliverSavedAsync(_savedValue);
             }
             else _error = "Версия не удалена: она отсутствует, принадлежит другому лицу или стала последней.";
         }
         catch (SqlException)
         {
-            _saveUncertain = true;
-            _error = "Исход удаления неизвестен. Повторная команда запрещена до сверки.";
+            if (operationVersion == _operationVersion)
+            {
+                _saveUncertain = true;
+                _error = "Исход удаления неизвестен. Повторная команда запрещена до сверки.";
+            }
         }
+        catch (OperationCanceledException) when (token.IsCancellationRequested || operationVersion != _operationVersion) { }
         finally { if (operationVersion == _operationVersion) _busy = false; }
     }
 
@@ -383,6 +407,12 @@
 
     private static JuridicalCardForSave Clone(JuridicalCardForSave card) => JuridicalPersonRules.Clone(card);
 
+    private object ClayLocalValue(JuridicalCardForSave card)
+    {
+        var value = LocalValue(card);
+        return _dialog?.ReturnFormat == "items" ? new[] { value } : value;
+    }
+
     private static object LocalValue(JuridicalCardForSave card) => new
     {
         ID = card.КодКарточки, PersonID = card.КодЛица, TerritoryID = card.КодТерритории,
@@ -394,5 +424,13 @@
     };
 
     /// <inheritdoc />
-    public void Dispose() { if (_disposed) return; _disposed = true; _lifetime.Cancel(); _lifetime.Dispose(); }
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        _operationLifetime.Cancel();
+        _operationLifetime.Dispose();
+        _lifetime.Cancel();
+        _lifetime.Dispose();
+    }
 }
