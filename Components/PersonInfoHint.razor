@@ -6,7 +6,7 @@
 @inject DbManager PersonsDb
 @inject NavigationManager Navigation
 
-<span data-person-id="@PersonId" @onmouseenter="LoadAsync" @onfocus="LoadAsync">
+<span data-person-id="@PersonId" @onmouseenter="LoadAsync" @onfocusin="LoadAsync">
     <MudTooltip ShowOnHover="true" ShowOnFocus="true">
         <ChildContent>@ChildContent</ChildContent>
         <TooltipContent>
@@ -99,7 +99,12 @@
 
     private async Task LoadAsync()
     {
-        if (_loaded || _loading || PersonId <= 0) return;
+        if (PersonId <= 0) return;
+        if (_loaded)
+        {
+            _info = null;
+            _loaded = false;
+        }
         var version = ++_version;
         _pending?.Cancel();
         _pending?.Dispose();
