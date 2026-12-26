@@ -17,12 +17,7 @@ public static class PersonInfoEndpoints
             return info is null ? Results.NotFound() : Results.Json(info);
         }).RequireAuthorization();
 
-        app.MapGet("/PersonLogo/{id:int}", async (int id, DbManager persons, CancellationToken token) =>
-        {
-            var bytes = await PersonInfoData.ReadLogotypeAsync(persons, id, token);
-            var contentType = ImageContentType(bytes);
-            return contentType is null ? Results.NotFound() : Results.Bytes(bytes!, contentType);
-        }).RequireAuthorization();
+        PersonLogoEndpoint.Map(app);
     }
 
     internal static string? ImageContentType(byte[]? bytes)
