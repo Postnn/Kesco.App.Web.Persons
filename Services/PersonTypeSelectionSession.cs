@@ -45,7 +45,13 @@ public sealed class PersonTypeSelectionSession : IDisposable
     }
 
     /// <summary>Применяет расширенный выбор только если каждая тема имеет ровно один доступный тип.</summary>
-    public async Task<bool> ReplaceFromExtendedAsync(IEnumerable<int> themeIds, CancellationToken token = default)
+    public Task<bool> ReplaceFromExtendedAsync(IEnumerable<int> themeIds, CancellationToken token = default) =>
+        ReplaceAsync(themeIds, null, token);
+
+    internal Task<bool> ChooseAsync(IEnumerable<int> themeIds, MudBlazor.IDialogService dialogs, CancellationToken token) =>
+        ReplaceAsync(themeIds, dialogs, token);
+
+    private async Task<bool> ReplaceAsync(IEnumerable<int> themeIds, MudBlazor.IDialogService? dialogs, CancellationToken token)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         var version = ++_version;
@@ -55,6 +61,17 @@ public sealed class PersonTypeSelectionSession : IDisposable
         var available = await _lookup.ByThemesAsync(themes.Select(id => new ThemeKey(id)), token);
         if (!Live(version)) return false;
         var plan = PersonTypeSelection.FromExtended(themes, available);
+        if (!plan.CanApply && dialogs is not null)
+        {
+            var selected = await Components.PersonCatalogDialog.ChooseAsync(dialogs, available,
+                originalIds.Concat(plan.Rows.Select(x => x.Id)).Distinct().ToArray(), themes, true, token);
+            if (!Live(version) || token.IsCancellationRequested || selected is null) return false;
+            var rows = available.Where(x => selected.Contains(x.Id)).ToArray();
+            if (themes.Except(rows.Select(x => x.ThemeId)).Any() || selected.Except(rows.Select(x => x.Id)).Any())
+                return false;
+            plan = new(rows.OrderBy(x => x.ThemeName, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(x => x.CatalogName, StringComparer.OrdinalIgnoreCase).ToArray(), []);
+        }
         return Apply(plan, version, originalIds.Except(current.Select(row => row.Id)).ToArray());
     }
 

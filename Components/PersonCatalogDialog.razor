@@ -1,0 +1,73 @@
+@using Clayzor.Lib.Entities.PersonTypes
+<MudDialog>
+    <DialogContent>
+        @if (Options.Count == 0)
+        {
+            <MudAlert Severity="Severity.Warning">Доступных типов лиц нет.</MudAlert>
+        }
+        @foreach (var group in Options.GroupBy(x => x.ThemeId).OrderBy(g => g.First().ThemeName, StringComparer.OrdinalIgnoreCase))
+        {
+            <MudText Typo="Typo.subtitle2">@group.First().ThemeName</MudText>
+            @foreach (var item in group.OrderBy(x => x.CatalogName, StringComparer.OrdinalIgnoreCase))
+            {
+                <ClayCheckbox @key="item.Id" Label="@item.CatalogName" State="_checked.Contains(item.Id)"
+                              StateChanged="v => Select(item.Id, v == true)" />
+            }
+        }
+        @if (!Complete)
+        {
+            <MudAlert Severity="Severity.Warning">Выберите хотя бы один доступный каталог для каждой обязательной темы.</MudAlert>
+        }
+    </DialogContent>
+    <DialogActions>
+        <ClayToolbarButton Options="_ok" Disabled="@(!Complete)" OnClick="Accept" />
+        <ClayToolbarButton Options="_cancel" OnClick="@(() => Dialog.Cancel())" />
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private IMudDialogInstance Dialog { get; set; } = null!;
+    /// <summary>Только доступные сотруднику пары.</summary>
+    [Parameter, EditorRequired] public IReadOnlyList<AvailablePersonType> Options { get; set; } = [];
+    /// <summary>Выбор до открытия.</summary>
+    [Parameter] public int[] Selected { get; set; } = [];
+    /// <summary>Обязательные темы расширенного выбора.</summary>
+    [Parameter] public int[] RequiredThemes { get; set; } = [];
+    /// <summary>Признак обязательного набора ЮЛ.</summary>
+    [Parameter] public bool Required { get; set; }
+    private readonly HashSet<int> _checked = [];
+    private readonly ClayToolbarButtonOptions _ok = new() { Text = "ОК", Icon = Icons.Material.Filled.Check };
+    private readonly ClayToolbarButtonOptions _cancel = new() { Text = "Отмена", Icon = Icons.Material.Filled.Close };
+    private bool Complete => Options.Count > 0 && (!Required || _checked.Count != 0) &&
+        RequiredThemes.All(theme => Options.Any(x => x.ThemeId == theme && _checked.Contains(x.Id)));
+
+    /// <inheritdoc />
+    protected override void OnInitialized() =>
+        _checked.UnionWith(Options.Where(x => Selected.Contains(x.Id)).Select(x => x.Id));
+
+    private void Select(int id, bool value)
+    {
+        if (value) _checked.Add(id);
+        else _checked.Remove(id);
+    }
+
+    private void Accept()
+    {
+        if (Complete) Dialog.Close(DialogResult.Ok(_checked.Order().ToArray()));
+    }
+
+    /// <summary>Выбор не изменяет вызывающую форму до подтверждения.</summary>
+    public static async Task<int[]?> ChooseAsync(IDialogService dialogs, IReadOnlyList<AvailablePersonType> options,
+        int[] selected, int[] requiredThemes, bool required, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var reference = await dialogs.ShowExAsync<PersonCatalogDialog>("Типы лиц",
+            new DialogParameters<PersonCatalogDialog>
+            {
+                { x => x.Options, options }, { x => x.Selected, selected },
+                { x => x.RequiredThemes, requiredThemes }, { x => x.Required, required }
+            }, new DialogOptionsEx { DragMode = MudDialogDragMode.Simple, BackdropClick = false });
+        using var registration = token.Register(() => reference.Close(DialogResult.Cancel()));
+        return await reference.Result is { Canceled: false, Data: int[] ids } && !token.IsCancellationRequested ? ids : null;
+    }
+}

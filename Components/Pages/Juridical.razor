@@ -128,6 +128,8 @@
     private long _requisitesVersion;
     private long _requisitesReset;
     private long _operationVersion;
+    private long _selectionVersion;
+    private CancellationTokenSource _saveOwner = new();
 
     [Inject(Key = "DS_person")] private DbManager Persons { get; set; } = null!;
     [Inject(Key = "DS_user")] private DbManager Users { get; set; } = null!;
@@ -146,6 +148,11 @@
         if (_sourceAddress == Navigation.Uri) return;
         _sourceAddress = Navigation.Uri;
         _operationVersion++;
+        _saveOwner.Cancel();
+        _saveOwner.Dispose();
+        _saveOwner = new();
+        _selectionVersion++;
+        Types.CancelChoice();
         _loadPending = false;
         _request = null;
         _error = null;
@@ -214,13 +221,16 @@
         if (_savedResult is { } saved) { await ReturnSavedAsync(saved); return; }
         if (_busy || !_ready || _card is null || !CanWrite || _saveUncertain) return;
         var version = _operationVersion;
+        _selectionVersion++;
+        Types.CancelChoice();
         _busy = true;
         _error = null;
         try
         {
-            var result = await SaveSession.RunAsync(SaveCoreAsync, _lifetime.Token);
+            var result = await SaveSession.RunAsync(SaveCoreAsync, _saveOwner.Token);
             if (result is not null && version == _operationVersion) await HandleResultAsync(result);
         }
+        catch (Exception) when (_disposed || version != _operationVersion) { }
         catch (PersonSaveUnknownOutcomeException) { _saveUncertain = true; _error = "Исход записи неизвестен. Не повторяйте сохранение."; }
         catch (SqlException) { _error = "Не удалось сохранить юридическое лицо. Введённые данные сохранены."; }
         finally { if (version == _operationVersion) _busy = false; }
@@ -240,6 +250,7 @@
         _submissionLabel = card.Кличка ?? "";
         var result = await PersonCompositeSaveData.SaveAsync(Persons, Users, await PrincipalAsync(),
             CompositeRequest(null, card, typeIds, responsibleIds), token);
+        token.ThrowIfCancellationRequested();
         if (result.Status != PersonSaveStatus.Issues) return result;
         return await ConfirmIssuesAsync(result.Issues, card, typeIds, responsibleIds, token);
     }
@@ -269,6 +280,7 @@
             new DialogOptionsEx { DragMode = MudDialogDragMode.Simple, BackdropClick = false });
         if (await dialog.Result is not { Canceled: false, Data: PersonDuplicateDecision decision })
             return new(PersonSaveStatus.Denied, 0, [], "DuplicateCanceled");
+        token.ThrowIfCancellationRequested();
         if (decision.Outcome == PersonDuplicateOutcome.Existing)
         {
             _submissionLabel = issues.Where(issue => issue.PersonId == decision.PersonId)
@@ -377,30 +389,38 @@
             }, _lifetime.Token);
     }
 
-    private async Task OpenTypesAsync()
-    {
-        var address = Config["URI_theme_search"];
-        if (string.IsNullOrWhiteSpace(address)) { _error = "Не настроен адрес поиска типов лиц."; return; }
-        await AdvancedSearch.OpenRecoverableAsync(QueryHelpers.AddQueryString(address, "returnFormat", "items"), true,
-            Guid.NewGuid().ToString("N"), token => Task.FromResult(!_disposed), (_, _) => Task.CompletedTask,
-            async (value, token) => value.ValueKind == JsonValueKind.Array &&
-                await Types.ReplaceFromExtendedAsync(PersonDialogResult.ParseSelection(value.GetRawText()).Select(choice => choice.Id), token)
-                ? ClaySelectReturnDecision.Accepted : ClaySelectReturnDecision.Rejected, _lifetime.Token);
-    }
+    private Task OpenTypesAsync() => OpenAssignmentsAsync(true);
+    private Task OpenResponsibleAsync() => OpenAssignmentsAsync(false);
 
-    private async Task OpenResponsibleAsync()
+    private async Task OpenAssignmentsAsync(bool types)
     {
-        var address = Config["URI_user_search"];
-        if (string.IsNullOrWhiteSpace(address)) { _error = "Не настроен адрес поиска сотрудников."; return; }
+        if (_disposed || _busy || !Creating || !_ready) return;
+        var address = Config[types ? "URI_theme_search" : "URI_user_search"];
+        if (string.IsNullOrWhiteSpace(address)) { _error = "Не настроен адрес поиска."; return; }
+        Types.CancelChoice();
+        var version = ++_selectionVersion;
+        bool Current() => !_disposed && version == _selectionVersion && !_busy && Creating && _ready;
+        var ids = types ? Types.Current.Select(x => x.ThemeId).Distinct() : _responsibleIds;
+        address = QueryHelpers.AddQueryString(address, "selectedid", string.Join(',', ids));
         await AdvancedSearch.OpenRecoverableAsync(QueryHelpers.AddQueryString(address, "returnFormat", "items"), true,
-            Guid.NewGuid().ToString("N"), token => Task.FromResult(!_disposed), (_, _) => Task.CompletedTask,
-            (value, token) =>
+            Guid.NewGuid().ToString("N"), token => Task.FromResult(Current()), (_, _) => Task.CompletedTask,
+            async (value, token) =>
             {
-                if (value.ValueKind != JsonValueKind.Array) return Task.FromResult(ClaySelectReturnDecision.Rejected);
+                if (!Current() || token.IsCancellationRequested) return ClaySelectReturnDecision.Stale;
+                if (value.ValueKind != JsonValueKind.Array) return ClaySelectReturnDecision.Rejected;
                 var choices = PersonDialogResult.ParseSelection(value.GetRawText());
-                foreach (var choice in choices) _responsibleNames[choice.Id] = choice.Label;
-                _responsibleIds = choices.Select(choice => choice.Id).ToArray();
-                return Task.FromResult(ClaySelectReturnDecision.Accepted);
+                if (choices.Count != value.GetArrayLength()) return ClaySelectReturnDecision.Rejected;
+                if (types)
+                {
+                    if (!await Types.ChooseAsync(choices.Select(choice => choice.Id), Dialogs, token))
+                        return ClaySelectReturnDecision.Rejected;
+                }
+                else
+                {
+                    _responsibleNames = choices.ToDictionary(x => x.Id, x => x.Label);
+                    _responsibleIds = choices.Select(choice => choice.Id).ToArray();
+                }
+                return Current() ? ClaySelectReturnDecision.Accepted : ClaySelectReturnDecision.Stale;
             }, _lifetime.Token);
     }
 
@@ -426,5 +446,5 @@
     }
 
     /// <inheritdoc />
-    public void Dispose() { if (_disposed) return; _disposed = true; Types.CancelChoice(); _lifetime.Cancel(); _lifetime.Dispose(); }
+    public void Dispose() { if (_disposed) return; _disposed = true; _saveOwner.Cancel(); _saveOwner.Dispose(); Types.CancelChoice(); _lifetime.Cancel(); _lifetime.Dispose(); }
 }

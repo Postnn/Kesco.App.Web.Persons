@@ -104,6 +104,12 @@ else
                     <div class="clay-filter-section__header-command">
                         <span>@caption</span>
                         <span>
+                            @if (ShowMainMenu && PersonTypeWriteData.AllowsEditor(definition))
+                            {
+                                <ClayButton Icon="@Icons.Material.Filled.Edit" Text="Изменить типы лиц"
+                                            Disabled="@(!state.Available || _editingTypes || state.Loading)"
+                                            OnClick="@(() => EditTypesAsync(state))" />
+                            }
                             @if (definition.ViewName == "ResponsibleEmpls")
                             {
                                 <ClayButton Icon="@Icons.Material.Filled.Edit" Text="Изменить ответственных сотрудников"
@@ -658,19 +664,25 @@ else
     {
         if (_verificationPending || _verificationUncertain || _access is not { } access ||
             !PersonAccessPolicy.CanCheckPerson(access.Level)) return;
+        var owner = _version;
+        var id = PersonId;
+        bool Current() => !_disposed && _version == owner && id == PersonId && _access == access;
         _verificationPending = true;
         try
         {
             var login = (await Auth.GetAuthenticationStateAsync()).User.Identity?.Name;
+            if (!Current()) return;
             var result = await PersonVerificationData.SaveAsync(Persons, Users, login, PersonId, PersonType,
                 access.Verified, !access.Verified, _lifetime.Token);
+            if (!Current()) return;
             if (result.Status == PersonSaveStatus.Issues)
             {
                 var decision = await ConfirmVerificationIssuesAsync(result.Issues, access);
-                if (decision is null) return;
+                if (decision is null || !Current()) return;
                 result = await PersonVerificationData.SaveAsync(Persons, Users, login, PersonId, PersonType,
                     access.Verified, !access.Verified, _lifetime.Token, decision);
             }
+            if (!Current()) return;
             if (result.Status == PersonSaveStatus.Saved)
             {
                 await ReloadAsync();
@@ -683,6 +695,7 @@ else
                 _ => "Проверка лица недоступна или отклонена."
             }, Severity.Warning);
         }
+        catch (Exception) when (!Current()) { }
         catch (PersonSaveUnknownOutcomeException)
         {
             _verificationUncertain = true;
@@ -692,7 +705,7 @@ else
         {
             Snackbar.Add("Не удалось изменить проверку лица. Подробности ошибки приведены выше.", Severity.Error);
         }
-        finally { _verificationPending = false; }
+        finally { if (owner == _version) _verificationPending = false; }
     }
 
     private async Task<PersonSaveConfirmation?> ConfirmVerificationIssuesAsync(IReadOnlyList<PersonSaveIssue> issues,
@@ -709,7 +722,13 @@ else
         var dialog = await Dialogs.ShowExAsync<PersonDuplicatesDialog>("Совпадения при проверке лица", parameters,
             new DialogOptionsEx { DragMode = MudDialogDragMode.Simple, BackdropClick = false });
         if (await dialog.Result is not { Canceled: false, Data: PersonDuplicateDecision decision } ||
-            decision.Outcome != PersonDuplicateOutcome.Confirmed || decision.PersonId != PersonId) return null;
+            _disposed || _access != access) return null;
+        if (decision.Outcome == PersonDuplicateOutcome.Existing)
+        {
+            Snackbar.Add("Выбрано другое лицо. Состояние проверки не изменено.", Severity.Info);
+            return null;
+        }
+        if (decision.Outcome != PersonDuplicateOutcome.Confirmed || decision.PersonId != PersonId) return null;
         return new(PersonId, snapshot, snapshot, issues);
     }
 
@@ -720,6 +739,7 @@ else
         _deleteOwner?.Cancel();
         _documentAction?.Cancel();
         _version++;
+        _verificationPending = false;
         _editorOperationVersion++;
         var version = _version;
         _states.Clear();
@@ -988,6 +1008,54 @@ else
         if (row.Order is < 20 or > 39) return (DisplayText(text), "");
         var parts = text.Split('\u001F');
         return parts.Length > 1 ? (DisplayText(parts[0]), DisplayText(parts[1])) : (DisplayText(text), "");
+    }
+
+    private bool _editingTypes;
+
+    private async Task EditTypesAsync(SectionState state)
+    {
+        var version = _version;
+        var id = PersonId;
+        var section = state.Data.Definition;
+        var employee = CurrentUser.Id;
+        bool Current() => !_disposed && _readSucceeded && ShowMainMenu && version == _version &&
+            id == PersonId && employee == CurrentUser.Id && _states.Contains(state) &&
+            state.Available && !state.Loading && ReferenceEquals(section, state.Data.Definition);
+        if (_editingTypes || !Current() || !PersonTypeWriteData.AllowsEditor(section)) return;
+        _editingTypes = true;
+        try
+        {
+            var token = _lifetime.Token;
+            var editor = await PersonTypeWriteData.ReadEditorAsync(Persons, id, PersonType, section.Id, token);
+            if (editor is null)
+            {
+                if (Current()) await RefreshAsync(section.Id);
+                return;
+            }
+            var (expected, options) = editor.Value;
+            if (!Current()) return;
+            if (expected.Except(options.Select(x => x.Id)).Any())
+            {
+                Snackbar.Add("Набор типов загружен не полностью. Обновите раздел.", Severity.Warning);
+                return;
+            }
+            var choice = await PersonCatalogDialog.ChooseAsync(Dialogs, options, expected, [], PersonType == 1, token);
+            if (choice is null || !Current()) return;
+            if (!await RefreshCurrentUserAsync(token) || !Current()) return;
+            var status = await PersonTypeWriteData.SaveDossierAsync(Persons,
+                new(id, PersonType, employee, expected, choice, section.MinLevelChecked, section.MinLevelNotChecked),
+                section.Id, token);
+            if (!Current()) return;
+            if (status is PersonTypeSaveStatus.Saved or PersonTypeSaveStatus.NoChanges)
+                await RefreshAsync(section.Id);
+            else Snackbar.Add("Права или типы лица изменились. Обновите раздел.", Severity.Warning);
+        }
+        catch (OperationCanceledException) when (_disposed) { }
+        catch (SqlException)
+        {
+            if (Current()) Snackbar.Add("Проверьте состояние типов лица перед повтором.", Severity.Error);
+        }
+        finally { _editingTypes = false; }
     }
 
     private async Task ConfirmActualAsync(PersonDossierSection definition)

@@ -455,6 +455,7 @@
             _error = "Недостаточно прав для изменения физического лица.";
             return new(PersonSaveStatus.Denied, 0, [], "Access");
         }
+        var input = PersonDuplicatePolicy.Snapshot(EditorFields(_card, _employerId, Types.SelectedIds.ToArray(), _responsibleIds));
         var card = NaturalPersonRules.Clone(_card);
         var creating = card.КодЛица == 0;
         var employerId = _employerId;
@@ -488,11 +489,11 @@
         var result = await PersonCompositeSaveData.SaveIsolatedAsync(Persons, Users, await PrincipalAsync(),
             CompositeRequest(null, card, employerId, typeIds, responsibleIds), token, AllowHistoricalWrites);
         if (result.Status != PersonSaveStatus.Issues) return result;
-        return await ConfirmIssuesAsync(result.Issues, token, card, employerId, typeIds, responsibleIds);
+        return await ConfirmIssuesAsync(result.Issues, token, card, employerId, typeIds, responsibleIds, input);
     }
 
     private async Task<PersonSaveOperationResult> ConfirmIssuesAsync(IReadOnlyList<PersonSaveIssue> issues,
-        CancellationToken token, IndividualCardForSave card, int? employerId, int[] typeIds, int[] responsibleIds)
+        CancellationToken token, IndividualCardForSave card, int? employerId, int[] typeIds, int[] responsibleIds, string input)
     {
         if (CurrentUser is null) return new(PersonSaveStatus.Denied, 0, [], "Card");
         var fields = EditorFields(card, employerId, typeIds, responsibleIds);
@@ -508,6 +509,10 @@
             new DialogOptionsEx { DragMode = MudDialogDragMode.Simple, BackdropClick = false });
         if (await dialog.Result is not { Canceled: false, Data: PersonDuplicateDecision decision })
             return new(PersonSaveStatus.Denied, 0, [], "DuplicateCanceled");
+        if (_disposed || token.IsCancellationRequested || _card is null ||
+            !PersonDuplicatePolicy.SameSnapshot(input, PersonDuplicatePolicy.Snapshot(
+                EditorFields(_card, _employerId, Types.SelectedIds.ToArray(), _responsibleIds))))
+            return new(PersonSaveStatus.Conflict, 0, [], "Card");
         if (decision.Outcome == PersonDuplicateOutcome.Existing)
         {
             _submissionLabel = issues.Where(issue => issue.PersonId == decision.PersonId)
@@ -813,7 +818,7 @@
                     if (value.ValueKind != JsonValueKind.Array || version != _selectionVersion) return ClaySelectReturnDecision.Stale;
                     var choices = PersonDialogResult.ParseSelection(value.GetRawText());
                     if (value.GetArrayLength() > 0 && choices.Count == 0) return ClaySelectReturnDecision.Rejected;
-                    return await Types.ReplaceFromExtendedAsync(choices.Select(choice => choice.Id), token)
+                    return await Types.ChooseAsync(choices.Select(choice => choice.Id), Dialogs, token)
                         ? ClaySelectReturnDecision.Accepted : ClaySelectReturnDecision.Rejected;
                 }, _lifetime.Token);
         }
