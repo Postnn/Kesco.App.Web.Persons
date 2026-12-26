@@ -51,7 +51,12 @@
                         <dd>
                             @if (EmployeeUrl(_entry.EmployeeId.Value) is { } userUrl)
                             {
-                                <MudLink Href="@userUrl">@_entry.EmployeeId @_entry.EmployeeName</MudLink>
+                                <MudLink Href="@(QueryHelpers.AddQueryString(userUrl, "workPlace", "1"))">@_entry.EmployeeId @_entry.EmployeeName</MudLink>
+                                @if (_entry.ShowMainMenu)
+                                {
+                                    <PersonWorkplaceSummary @key="_version" EmployeeId="_entry.EmployeeId.Value"
+                                        ActorId="CurrentUser!.Id" EmployeeUrl="@userUrl" />
+                                }
                             }
                             else
                             {
@@ -73,7 +78,7 @@
                 <div>Сотрудник не связан с физическим лицом.</div>
                 @if (_entry.EmployeeId is > 0 && EmployeeUrl(_entry.EmployeeId.Value) is { } userUrl)
                 {
-                    <MudLink Href="@userUrl">Открыть карточку сотрудника в Users</MudLink>
+                    <MudLink Href="@(QueryHelpers.AddQueryString(userUrl, "workPlace", "1"))">Открыть карточку сотрудника в Users</MudLink>
                 }
                 else
                 {

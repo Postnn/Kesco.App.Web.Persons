@@ -1,0 +1,118 @@
+@using Clayzor.Lib.DALC
+@using Clayzor.Lib.Entities.Inventory
+@using Clayzor.Lib.Web.Controls.Services
+@using Clayzor.Lib.Web.Controls.Components.Select
+@using Microsoft.AspNetCore.WebUtilities
+@using Microsoft.Data.SqlClient
+@implements IDisposable
+@inject NavigationManager Navigation
+@inject AuthenticationStateProvider Auth
+@inject ClaySelectAdvancedSearchService Search
+
+@if (_places is not null)
+{
+    <ClayButton Text="Добавить рабочее место" Icon="@Icons.Material.Filled.Add" Disabled="_opening"
+                OnClick="@(() => OpenAsync(null))" />
+    @foreach (var id in _places)
+    {
+        <span>Место №@id</span>
+        <ClayButton Text="@($"Изменить рабочее место {id}")" Icon="@Icons.Material.Filled.Edit"
+                    Disabled="_opening" OnClick="@(() => OpenAsync(id))" />
+    }
+}
+@if (_error is not null)
+{
+    <span role="alert">@_error</span>
+}
+
+@code {
+    /// <summary>Сотрудник, связанный с лицом досье.</summary>
+    [Parameter, EditorRequired] public int EmployeeId { get; set; }
+    /// <summary>Исполнитель из текущего серверного контекста.</summary>
+    [Parameter, EditorRequired] public int ActorId { get; set; }
+    /// <summary>Действующий URL карточки сотрудника.</summary>
+    [Parameter, EditorRequired] public string EmployeeUrl { get; set; } = "";
+    [Inject(Key = "DS_user")] private DbManager Users { get; set; } = null!;
+    private CancellationTokenSource? _owner;
+    private (int, int, string) _key;
+    private IReadOnlyList<int>? _places;
+    private string? _error;
+    private bool _opening;
+
+    /// <inheritdoc />
+    protected override Task OnParametersSetAsync()
+    {
+        var key = (EmployeeId, ActorId, EmployeeUrl);
+        if (_key == key) return Task.CompletedTask;
+        _key = key;
+        _owner?.Cancel();
+        _owner?.Dispose();
+        _owner = new();
+        _opening = false;
+        return ReloadAsync(_owner.Token);
+    }
+
+    private async Task ReloadAsync(CancellationToken token)
+    {
+        _places = null;
+        _error = null;
+        try
+        {
+            var id = EmployeeId;
+            var actor = ActorId;
+            var login = (await Auth.GetAuthenticationStateAsync()).User.Identity?.Name;
+            if (token.IsCancellationRequested) return;
+            var state = await EmployeeWorkplace.ReadForPersonAsync(Users, login, actor, id, null, null, token);
+            if (!token.IsCancellationRequested) _places = state?.PlaceIds();
+        }
+        catch (Exception) when (token.IsCancellationRequested) { }
+        catch (SqlException) { _error = "Рабочие места сотрудника недоступны."; }
+    }
+
+    private async Task OpenAsync(int? source)
+    {
+        if (_opening || _places is null || source.HasValue && !_places.Contains(source.Value) ||
+            _owner is not { IsCancellationRequested: false }) return;
+        var id = EmployeeId;
+        var token = _owner.Token;
+        var employee = Navigation.ToAbsoluteUri(EmployeeUrl);
+        if (employee.Scheme is not ("http" or "https") || employee.UserInfo.Length != 0 ||
+            !employee.AbsolutePath.EndsWith("/user", StringComparison.OrdinalIgnoreCase)) return;
+        var location = new Uri(employee, "Location.aspx");
+        var address = QueryHelpers.AddQueryString(location.AbsoluteUri, new Dictionary<string, string?>
+        {
+            ["id"] = id.ToString(), ["idLoc"] = source?.ToString(), ["workPlace"] = "1",
+            ["return"] = "1", ["returnFormat"] = "items"
+        });
+        _opening = true;
+        try
+        {
+            await Search.OpenRecoverableAsync(address, false, Guid.NewGuid().ToString("N"),
+                _ => Task.FromResult(!token.IsCancellationRequested), (_, _) => Task.CompletedTask,
+                async (payload, cancellation) =>
+                {
+                    if (token.IsCancellationRequested || cancellation.IsCancellationRequested)
+                        return ClaySelectReturnDecision.Stale;
+                    var result = Kesco.App.Web.Persons.Services.PersonDialogResult.ParseSelection(payload.GetRawText());
+                    if (result.Count != 1 || result[0].Id != id) return ClaySelectReturnDecision.Rejected;
+                    await InvokeAsync(async () =>
+                    {
+                        if (token.IsCancellationRequested) return;
+                        await ReloadAsync(token);
+                        if (!token.IsCancellationRequested) StateHasChanged();
+                    });
+                    return token.IsCancellationRequested ? ClaySelectReturnDecision.Stale : ClaySelectReturnDecision.Accepted;
+                }, token);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (JSException) { if (!token.IsCancellationRequested) _error = "Не удалось открыть рабочее место."; }
+        finally { if (!token.IsCancellationRequested) _opening = false; }
+    }
+
+    /// <inheritdoc />
+    public void Dispose()
+    {
+        _owner?.Cancel();
+        _owner?.Dispose();
+    }
+}
