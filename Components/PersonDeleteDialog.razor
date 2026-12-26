@@ -16,7 +16,20 @@
             <ClaySelect TItem="PersonLookup" TValue="int?" DataSource="SourceSelect" Options="_sourceOptions"
                         ValueSelector="@(person => (int?)person.Id)" TextSelector="@(person => person.Name)"
                         Value="_sourceId" ValueChanged="@(ChangeSourceAsync)" />
-            <div data-preview="source">@PreviewText(_session.SourcePreview, _session.LoadingSource)</div>
+            <div data-preview="source">
+                @PreviewText(_session.SourcePreview, _session.LoadingSource)
+                @if (_session.SourcePreview is { } source)
+                {
+                    <iframe inert @key="source.PersonId" title="Удаляемое лицо" width="100%" height="260"
+                            src="@($"Dossier.aspx?PersonMainMenu=false&id={source.PersonId}")"></iframe>
+                }
+                else if (_session.SourceFailed)
+                {
+                    <MudAlert Severity="Severity.Warning">Досье недоступно.</MudAlert>
+                    <ClayButton Icon="@Icons.Material.Filled.Refresh" Text="Повторить чтение"
+                                OnClick="@(() => ChangeSourceAsync(_session.SourceId))" />
+                }
+            </div>
             <ClayCheckbox State="_withoutReplacement" StateChanged="@(value => SetWithoutReplacement(value == true))" Label="Удалить без замещения" />
             <ClayCheckbox State="_withReplacement" StateChanged="@(value => SetWithReplacement(value == true))" Label="Заместить другим лицом" />
             @if (_session.Mode == PersonDeleteMode.WithReplacement)
@@ -28,7 +41,20 @@
                 {
                     <MudAlert Severity="Severity.Warning">Нельзя заменить лицо самим собой.</MudAlert>
                 }
-                <div data-preview="replacement">@PreviewText(_session.ReplacementPreview, _session.LoadingReplacement)</div>
+                <div data-preview="replacement">
+                    @PreviewText(_session.ReplacementPreview, _session.LoadingReplacement)
+                    @if (_session.ReplacementPreview is { } replacement)
+                    {
+                        <iframe inert @key="replacement.PersonId" title="Замещающее лицо" width="100%" height="260"
+                                src="@($"Dossier.aspx?PersonMainMenu=false&id={replacement.PersonId}")"></iframe>
+                    }
+                    else if (_session.ReplacementFailed)
+                    {
+                        <MudAlert Severity="Severity.Warning">Досье недоступно.</MudAlert>
+                        <ClayButton Icon="@Icons.Material.Filled.Refresh" Text="Повторить чтение"
+                                    OnClick="@(() => ChangeReplacementAsync(_session.ReplacementId))" />
+                    }
+                </div>
             }
             @if (!_session.ExecutionAllowed)
             {
@@ -176,7 +202,7 @@
     }
 
     private static string PreviewText(PersonDeleteParty? party, bool loading) => loading ? "Загрузка…" :
-        party is null ? "Не выбрано" : party.Nickname;
+        party is null ? "Не выбрано" : $"#{party.PersonId} {party.Nickname}";
 
     /// <inheritdoc />
     public void Dispose()

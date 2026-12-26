@@ -185,6 +185,11 @@
             if (loaded is null) { _error = "Лицо или версия не найдены либо принадлежат другому владельцу."; return; }
             _loaded = loaded;
             _card = loaded.Card;
+            if (_card.WhatDo == SaveAction.СоздатьКарточку)
+            {
+                _card.От = _request.From;
+                _card.До = _request.To;
+            }
             var forms = (await FormData.GetAllAsync(_lifetime.Token)).ToArray();
             if (version != _operationVersion) return;
             _forms = forms;

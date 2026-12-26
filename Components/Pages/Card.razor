@@ -45,6 +45,8 @@
     private DateTime? _to;
     private int _personId;
     private string? _clientSource;
+    private string? _returnAddress;
+    [SupplyParameterFromQuery(Name = "requestId")] private string? RequestId { get; set; }
     private string? _error;
     private bool _busy;
     private MudForm _validationForm = null!;
@@ -56,7 +58,8 @@
     /// <inheritdoc />
     protected override void OnParametersSet()
     {
-        if (_clientSource == ClientId) return;
+        if (_clientSource == ClientId && _returnAddress == Navigation.Uri) return;
+        _returnAddress = Navigation.Uri;
         _clientSource = ClientId;
         _version++;
         _pending?.Cancel();
@@ -85,7 +88,9 @@
     private async Task AcceptAsync()
     {
         if (_busy || _personId <= 0) return;
+        var opening = _version;
         await _validationForm.ValidateAsync();
+        if (opening != _version || _busy) return;
         if (!_validationForm.IsValid)
         {
             _error = "Исправьте ошибки в датах перед продолжением.";
@@ -119,7 +124,7 @@
             var sent = requestId.Length > 0
                 ? await JS.InvokeAsync<bool>("claySelectAdvancedSearch.returnValue", token, requestId, value)
                 : await ClayDialogResult.ReturnAsync(JS, Navigation, Config, value, false);
-            if (!sent)
+            if (!sent && version == _version)
                 _error = "Не удалось вернуть выбранный период. Повторите возврат без повторной записи.";
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested || version != _version)

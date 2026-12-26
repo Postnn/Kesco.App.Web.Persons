@@ -29,10 +29,15 @@ public sealed record JuridicalPersonRequest(int? PersonId, string? Text)
 /// <summary>Вход Requisites: id версии, personID, areaID и отдельный OperationTypeId.</summary>
 public sealed record JuridicalRequisitesRequest(int CardId, int? PersonId, int? AreaId, int OperationTypeId)
 {
+    /// <summary>Первый день новой версии из диалога периода.</summary>
+    public DateTime? From { get; init; }
+    /// <summary>Последний включённый день новой версии.</summary>
+    public DateTime? To { get; init; }
+
     /// <summary>Разбирает источники в приоритете версия → лицо → территория → Россия.</summary>
     public static JuridicalRequisitesRequest Parse(Uri address)
     {
-        var values = ClayPageQuery.Parse(address, "id", "personid", "areaid", "type");
+        var values = ClayPageQuery.Parse(address, "id", "personid", "areaid", "type", "from", "to");
         int Id(string name)
         {
             if (!values.TryGetValue(name, out var value) || string.IsNullOrEmpty(value.ToString())) return 0;
@@ -44,7 +49,18 @@ public sealed record JuridicalRequisitesRequest(int CardId, int? PersonId, int? 
         var person = Id("personid");
         var type = Id("type");
         if (type is < 0 or > 1) throw new FormatException("Неверный параметр type.");
-        return new(card, person == 0 ? null : person, Id("areaid") is var area && area > 0 ? area : null, type);
+        DateTime? Day(string key)
+        {
+            if (card != 0 || person == 0 || !values.TryGetValue(key, out var raw) || raw.ToString().Length == 0) return null;
+            if (!DateTime.TryParseExact(raw.ToString(), "yyyy-MM-dd", CultureInfo.InvariantCulture,
+                    DateTimeStyles.None, out var day)) throw new FormatException("Неверная дата новой версии.");
+            return day;
+        }
+        var from = Day("from");
+        var to = Day("to");
+        if (from > to) throw new FormatException("Дата начала позже даты окончания.");
+        return new(card, person == 0 ? null : person, Id("areaid") is var area && area > 0 ? area : null, type)
+            { From = from, To = to };
     }
 }
 

@@ -39,8 +39,12 @@ public sealed class PersonDeleteSession : IDisposable
     public bool ExecutionAllowed { get; }
     /// <summary>Загружается источник.</summary>
     public bool LoadingSource { get; private set; }
+    /// <summary>Не удалось загрузить доступную сторону для сравнения.</summary>
+    public bool SourceFailed { get; private set; }
     /// <summary>Загружается замена.</summary>
     public bool LoadingReplacement { get; private set; }
+    /// <summary>Не удалось загрузить доступную сторону для сравнения.</summary>
+    public bool ReplacementFailed { get; private set; }
     /// <summary>Выполняется запись.</summary>
     public bool Executing { get; private set; }
     /// <summary>Исход записи неизвестен, повтор запрещён.</summary>
@@ -63,7 +67,8 @@ public sealed class PersonDeleteSession : IDisposable
     /// <summary>Меняет источник, немедленно очищает его превью и отменяет прежнее чтение.</summary>
     public Task SetSourceAsync(int? value)
     {
-        if (SourceId == value) return Task.CompletedTask;
+        if (_disposed || SourceId == value && (LoadingSource || SourcePreview is not null)) return Task.CompletedTask;
+        SourceFailed = false;
         SourceId = value;
         SourcePreview = null;
         Invalidate();
@@ -76,7 +81,8 @@ public sealed class PersonDeleteSession : IDisposable
     /// <summary>Меняет замену, немедленно очищает её превью и отменяет прежнее чтение.</summary>
     public Task SetReplacementAsync(int? value)
     {
-        if (ReplacementId == value) return Task.CompletedTask;
+        if (_disposed || ReplacementId == value && (LoadingReplacement || ReplacementPreview is not null)) return Task.CompletedTask;
+        ReplacementFailed = false;
         ReplacementId = value;
         ReplacementPreview = null;
         Invalidate();
@@ -94,6 +100,7 @@ public sealed class PersonDeleteSession : IDisposable
         Invalidate();
         if (value == PersonDeleteMode.WithReplacement) return;
         ReplacementId = null;
+        ReplacementFailed = false;
         ReplacementPreview = null;
         CancelReplacement();
     }
@@ -145,7 +152,15 @@ public sealed class PersonDeleteSession : IDisposable
         try
         {
             var party = await PersonDeleteData.ReadPartyAsync(_sourcePersons, personId, cts.Token);
-            if (_sourceCts == cts && !cts.IsCancellationRequested) SourcePreview = party;
+            if (_sourceCts == cts && !cts.IsCancellationRequested)
+            {
+                SourcePreview = party;
+                SourceFailed = party is null;
+            }
+        }
+        catch (Microsoft.Data.SqlClient.SqlException)
+        {
+            if (_sourceCts == cts && !cts.IsCancellationRequested) SourceFailed = true;
         }
         catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
         finally
@@ -166,7 +181,15 @@ public sealed class PersonDeleteSession : IDisposable
         {
             using var persons = _replacementFactory(_replacementPersons);
             var party = await PersonDeleteData.ReadPartyAsync(persons, personId, cts.Token);
-            if (_replacementCts == cts && !cts.IsCancellationRequested) ReplacementPreview = party;
+            if (_replacementCts == cts && !cts.IsCancellationRequested)
+            {
+                ReplacementPreview = party;
+                ReplacementFailed = party is null;
+            }
+        }
+        catch (Microsoft.Data.SqlClient.SqlException)
+        {
+            if (_replacementCts == cts && !cts.IsCancellationRequested) ReplacementFailed = true;
         }
         catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
         finally
