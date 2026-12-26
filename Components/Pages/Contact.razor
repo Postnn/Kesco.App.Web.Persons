@@ -14,6 +14,7 @@
 @inject AuthenticationStateProvider Auth
 @inject IJSRuntime JS
 @inject IConfiguration Config
+@inject ClaySelectAdvancedSearchService AdvancedSearch
 @inject IDialogService Dialogs
 @inject PersonSaveOperationSession SaveSession
 
@@ -49,10 +50,18 @@
                 else if (_model.ContactTypeId < 40)
                 {
                     <ClayTextBox Value="@_model.CountryPhoneCode" ValueChanged="value => ChangeInput(item => item.CountryPhoneCode = value)" Options="_countryPhone" />
+                    <ClayButton Icon="@Icons.Material.Filled.Search" Text="Выбрать код страны"
+                                Disabled="@(!CanChooseArea)" OnClick="@(() => ChooseAreaAsync(false))" />
                     <ClayTextBox Value="@_model.CityPhoneCode" ValueChanged="value => ChangeInput(item => item.CityPhoneCode = value)" Options="_cityPhone" />
+                    <ClayButton Icon="@Icons.Material.Filled.Search" Text="Выбрать код города"
+                                Disabled="@(!CanChooseArea)" OnClick="@(() => ChooseAreaAsync(true))" />
                     <ClayTextBox Value="@_model.PhoneNumber" ValueChanged="value => ChangeInput(item => item.PhoneNumber = value)" Options="_phone" />
                     <ClayTextBox Value="@_model.PhoneNumberAdd" ValueChanged="value => ChangeInput(item => item.PhoneNumberAdd = value)" Options="_extension" />
-                    <ClayTextBox Value="@_model.PhoneNumberCorporative" ValueChanged="value => _model.PhoneNumberCorporative = value" Options="_corporative" />
+                    <ClayTextBox Value="@_model.PhoneNumberCorporative" ValueChanged="value => ChangeInput(item => item.PhoneNumberCorporative = value)" Options="_corporative" />
+                    @if (!string.IsNullOrEmpty(_direction))
+                    {
+                        <MudText Typo="Typo.body2">@_direction</MudText>
+                    }
                 }
                 else if (_model.ContactTypeId < 54)
                 {
@@ -125,6 +134,10 @@
     {
         if (_sourceAddress == Navigation.Uri) return;
         _sourceAddress = Navigation.Uri;
+        _direction = "";
+        _areaPending = false;
+        _areaVersion++;
+        _previewDelay?.Cancel();
         _operationLifetime.Cancel();
         _operationLifetime.Dispose();
         _operationLifetime = new();
@@ -203,6 +216,7 @@
                         if (version != _operationVersion) return;
                         _model.CountryPhoneCode = normalized.CountryCode; _model.CityPhoneCode = normalized.CityCode;
                         _model.PhoneNumber = normalized.Number;
+                        _direction = normalized.Direction;
                     }
                 }
             }
@@ -220,11 +234,122 @@
         finally { if (version == _operationVersion) _busy = false; }
     }
 
+    private string _direction = "";
+    private bool _areaPending;
+    private long _areaVersion;
+    private CancellationTokenSource? _previewDelay;
+    private bool CanChooseArea => !_busy && !_areaPending && CanWrite && !_saveUncertain && _savedValue is null &&
+        !string.IsNullOrWhiteSpace(Config["URI_area_search"]);
+
+    private async Task ChooseAreaAsync(bool city)
+    {
+        if (!CanChooseArea || _model is not { ContactTypeId: >= 20 and < 40 } contact) return;
+        var address = Config["URI_area_search"]!;
+        var parameters = new Dictionary<string, string?>
+        {
+            ["clid"] = city ? "72" : "71", ["areatype"] = city ? "4" : "2",
+            ["return"] = "1", ["returnFormat"] = "items"
+        };
+        if (contact.CountryPhoneCode.Length > 0)
+            parameters[city ? "TELCODECOUNTRY" : "_TELCODECOUNTRY"] = "2" + contact.CountryPhoneCode;
+        if (city && contact.CityPhoneCode.Length > 0)
+            parameters["_TELCODEINCOUNTRY"] = "1" + contact.CityPhoneCode;
+        var url = Microsoft.AspNetCore.WebUtilities.QueryHelpers.AddQueryString(address, parameters);
+        var version = ++_areaVersion;
+        var owner = _operationVersion;
+        var selection = contact with { };
+        bool Current() => !_disposed && version == _areaVersion && owner == _operationVersion && !_busy &&
+            _savedValue is null && !_saveUncertain && _model == selection;
+        _areaPending = true;
+        try
+        {
+            await AdvancedSearch.OpenRecoverableAsync(url, false, Guid.NewGuid().ToString("N"),
+                _ => Task.FromResult(Current()), (_, _) => Task.CompletedTask, async (value, token) =>
+                {
+                    if (!Current() || token.IsCancellationRequested) return ClaySelectReturnDecision.Stale;
+                    var choices = PersonDialogResult.ParseSelection(value.GetRawText());
+                    if (choices.Count != 1) return ClaySelectReturnDecision.Rejected;
+                    string code;
+                    PersonPhoneParts normalized;
+                    try
+                    {
+                        code = await PersonPhoneData.GetPhoneCodeAsync(Users, choices[0].Id,
+                            string.IsNullOrEmpty(selection.CountryPhoneCode), token);
+                        if (!Current() || token.IsCancellationRequested) return ClaySelectReturnDecision.Stale;
+                        if (string.IsNullOrEmpty(code) || !code.All(char.IsAsciiDigit)) return ClaySelectReturnDecision.Rejected;
+                        var parts = city && string.IsNullOrEmpty(selection.CountryPhoneCode)
+                            ? new PersonPhoneParts("", "", "+" + code + selection.PhoneNumber)
+                            : new PersonPhoneParts(city ? selection.CountryPhoneCode : code, city ? code : "", selection.PhoneNumber);
+                        normalized = await PersonPhoneData.NormalizeAsync(Users, parts, token);
+                    }
+                    catch (SqlException) { return ClaySelectReturnDecision.Rejected; }
+                    if (!Current() || token.IsCancellationRequested) return ClaySelectReturnDecision.Stale;
+                    if (city && string.IsNullOrEmpty(selection.CountryPhoneCode))
+                    {
+                        if (string.IsNullOrEmpty(normalized.CountryCode)) return ClaySelectReturnDecision.Rejected;
+                        contact.CountryPhoneCode = normalized.CountryCode;
+                        contact.CityPhoneCode = normalized.CityCode;
+                        contact.PhoneNumber = normalized.Number;
+                    }
+                    else if (city) contact.CityPhoneCode = code;
+                    else
+                    {
+                        if (contact.CountryPhoneCode != code) contact.CityPhoneCode = "";
+                        contact.CountryPhoneCode = code;
+                    }
+                    _direction = normalized.Direction;
+                    _previewDelay?.Cancel();
+                    await PreviewAsync();
+                    if (!_disposed && owner == _operationVersion) await InvokeAsync(StateHasChanged);
+                    return ClaySelectReturnDecision.Accepted;
+                }, _operationLifetime.Token);
+        }
+        catch (OperationCanceledException) when (_disposed || owner != _operationVersion) { }
+        catch (JSException) { if (Current()) _error = "Не удалось открыть выбор территории."; }
+        finally { if (owner == _operationVersion) _areaPending = false; }
+    }
+
+    private async Task PreviewInputAsync()
+    {
+        _previewDelay?.Cancel();
+        using var pending = _previewDelay = CancellationTokenSource.CreateLinkedTokenSource(_operationLifetime.Token);
+        try
+        {
+            await Task.Delay(250, pending.Token);
+            if (!_busy && !_disposed)
+            {
+                if (_model is { ContactTypeId: >= 20 and < 40 } phone)
+                {
+                    var value = await PersonPhoneData.NormalizeAsync(Users,
+                        new(phone.CountryPhoneCode, phone.CityPhoneCode, phone.PhoneNumber), pending.Token);
+                    if (pending.IsCancellationRequested || _busy || _disposed || _model != phone) return;
+                    _direction = value.Direction;
+                }
+                await PreviewAsync();
+                if (!pending.IsCancellationRequested && !_disposed) await InvokeAsync(StateHasChanged);
+            }
+        }
+        catch (Exception) when (pending.IsCancellationRequested) { }
+        catch (SqlException)
+        {
+            if (!_disposed)
+            {
+                _error = "Не удалось уточнить направление телефона.";
+                await InvokeAsync(StateHasChanged);
+            }
+        }
+        finally { if (_previewDelay == pending) _previewDelay = null; }
+    }
+
     private void ChangeInput(Action<PersonContact> change)
     {
         if (_model is null || _savedValue is not null || _saveUncertain) return;
+        var previous = (_model.CountryPhoneCode, _model.CityPhoneCode, _model.PhoneNumber);
         change(_model);
         _previewVersion++;
+        _areaVersion++;
+        if (previous != (_model.CountryPhoneCode, _model.CityPhoneCode, _model.PhoneNumber)) _direction = "";
+        if (!_busy && (_model.ContactTypeId < 40 || _model.ContactTypeId == 54)) _ = PreviewInputAsync();
         if (_model.ContactTypeId is >= 20 and < 40)
             _phoneSession.Begin(new(_model.CountryPhoneCode, _model.CityPhoneCode, _model.PhoneNumber)
             {
@@ -235,6 +360,9 @@
     private async Task ChangeType(int value)
     {
         if (_model is null || _model.ContactTypeId == value) return;
+        _areaVersion++;
+        _previewDelay?.Cancel();
+        _direction = "";
         var previousGroup = Group(_model.ContactTypeId);
         _model.ContactTypeId = value;
         if (previousGroup != Group(value)) _model.ContactText = _model.OtherContact = "";
@@ -297,6 +425,7 @@
         _model.CityPhoneCode = current.CityCode;
         _model.PhoneNumber = current.Number;
         _model.PhoneNumberAdd = current.Extension;
+        _direction = current.Direction;
         return true;
     }
 

@@ -33,7 +33,7 @@
         @if (_error is not null) { <ClayAlert Severity="Severity.Warning" Message="@_error" /> }
         @if (_ready && _card is not null)
         {
-            <ClayEditorFocusScope Label="Реквизиты юридического лица" Ready="_ready" Inert="_busy || !CanWrite">
+            <ClayEditorFocusScope FocusOnReady="@(!Embedded)" Label="Реквизиты юридического лица" Ready="_ready" Inert="_busy || !CanWrite">
                 <div class="d-flex flex-wrap gap-3">
                     <ClayConfirmedDateInput @ref="_fromDate" Date="@_card.От" DateChanged="value => _card.От = value" Label="С" Editable="true" Clearable="true" Variant="Variant.Outlined" />
                     <ClayConfirmedDateInput @ref="_toDate" Date="@_card.До" DateChanged="value => _card.До = value" Label="По" Editable="true" Clearable="true" Variant="Variant.Outlined" />
@@ -41,7 +41,7 @@
                 <ClayDropDownList TItem="PersonFilterLookup" TValue="int?" Items="LegalForms"
                     ValueSelector="@(item => (int?)item.Id)" TextSelector="@(item => item.Name)"
                     Value="@_card.КодОргПравФормы" ValueChanged="ChangeForm" Options="_formOptions" />
-                <ClayTextBox Value="@_card.КраткоеНазваниеРус" ValueChanged="value => ChangeShortRus(value)" Options="_shortRus" />
+                <ClayTextBox @ref="_nameBox" Value="@_card.КраткоеНазваниеРус" ValueChanged="value => ChangeShortRus(value)" Options="_shortRus" />
                 <ClayTextBox Value="@_card.КраткоеНазваниеРусРП" ValueChanged="value => _card.КраткоеНазваниеРусРП = value" Options="_shortGen" />
                 <ClayTextBox Value="@_card.КраткоеНазваниеЛат" ValueChanged="value => _card.КраткоеНазваниеЛат = value" Options="_shortLat" />
                 <ClayTextArea Value="@_card.ПолноеНазвание" ValueChanged="value => ChangeFullName(value)" Options="_fullName" />
@@ -76,6 +76,8 @@
     private ClayConfirmedDateInput _fromDate = null!;
     private ClayConfirmedDateInput _toDate = null!;
     private JuridicalCardForSave? _card;
+    private ClayTextBox? _nameBox;
+    internal Task FocusNameAsync() => _nameBox?.FocusAsync() ?? Task.CompletedTask;
     private JuridicalRequisitesRequest? _request;
     private PersonDialogEntry? _dialog;
     private JuridicalPersonReadResult? _loaded;

@@ -50,18 +50,23 @@
                 <ClayTextBox Value="@_card.ОГРН" ValueChanged="value => _card.ОГРН = value" Options="_ogrn" />
                 <ClayTextBox Value="@_card.ОКПО" ValueChanged="value => _card.ОКПО = value" Options="_okpo" />
                 <ClayCheckbox State="_bankMode" StateChanged="@(value => ChangeBankMode(value == true))" Label="Банк" />
-                <div class="d-flex align-end gap-2">
-                    <ClayTextBox Value="@_card.БИК" ValueChanged="value => _card.БИК = value" Options="_bik" />
-                    <ClayButton Icon="@Icons.Material.Filled.Search" Text="Выбрать банк" Disabled="_busy || !_bankMode" OnClick="OpenBankAsync" />
-                </div>
-                <ClayTextBox Value="@_card.SWIFT" ValueChanged="value => _card.SWIFT = value" Options="_swift" />
-                <ClayTextBox Value="@_card.КорСчет" ValueChanged="value => _card.КорСчет = value" Options="_account" />
-                <ClayTextBox Value="@_card.БИКРКЦ" ValueChanged="value => _card.БИКРКЦ = value" Options="_rkc" />
+                @if (_bankMode)
+                {
+                    <div class="d-flex align-end gap-2">
+                        <ClayTextBox Value="@_card.БИК" ValueChanged="value => _card.БИК = value" Options="_bik" />
+                        <ClayButton Icon="@Icons.Material.Filled.Search" Text="Выбрать банк" Disabled="_busy || !_bankMode" OnClick="OpenBankAsync" />
+                    </div>
+                    <ClayTextBox Value="@_card.SWIFT" ValueChanged="value => _card.SWIFT = value" Options="_swift" />
+                    <ClayTextBox Value="@_card.КорСчет" ValueChanged="value => _card.КорСчет = value" Options="_account" />
+                    <ClayTextBox Value="@_card.БИКРКЦ" ValueChanged="value => _card.БИКРКЦ = value" Options="_rkc" />
+                }
                 <ClayTextArea Value="@_card.Примечание" ValueChanged="value => _card.Примечание = value" Options="_comment" />
                 <ClayCheckbox State="_card.Проверено" ReadOnly="true" Label="Проверено" />
                 @if (Creating)
                 {
-                    <Requisites @key="_requisitesReset" Embedded="true" InitialCard="_card" ContextVersion="_requisitesVersion"
+                    <MudButton @ref="_requisitesButton" aria-label="Перейти к реквизитам"
+                               StartIcon="@Icons.Material.Filled.Edit" OnClick="FocusRequisitesAsync">Реквизиты</MudButton>
+                    <Requisites @ref="_nested" @key="_requisitesReset" Embedded="true" InitialCard="_card" ContextVersion="_requisitesVersion"
                                 AvailableForms="_forms" OnAccepted="ApplyRequisites" OnCanceled="ResetRequisites" />
                     <ClayField Options="_typesField">
                         <div>
@@ -127,6 +132,10 @@
     private IReadOnlyList<PersonFilterLookup> _forms = [];
     private long _requisitesVersion;
     private long _requisitesReset;
+    private MudButton? _requisitesButton;
+    private Requisites? _nested;
+    private bool _returnFocus;
+    private Task FocusRequisitesAsync() => _nested?.FocusNameAsync() ?? Task.CompletedTask;
     private long _operationVersion;
     private long _selectionVersion;
     private CancellationTokenSource _saveOwner = new();
@@ -148,6 +157,7 @@
         if (_sourceAddress == Navigation.Uri) return;
         _sourceAddress = Navigation.Uri;
         _operationVersion++;
+        _returnFocus = false;
         _saveOwner.Cancel();
         _saveOwner.Dispose();
         _saveOwner = new();
@@ -175,6 +185,11 @@
     /// <inheritdoc />
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
+        if (_returnFocus && !_disposed && _requisitesButton is not null)
+        {
+            _returnFocus = false;
+            await _requisitesButton.FocusAsync();
+        }
         if (!_loadPending) return;
         _loadPending = false;
         var version = _operationVersion;
@@ -353,12 +368,17 @@
         _bank.ChangeTerritory();
     }
 
-    private void ResetRequisites() => _requisitesReset++;
+    private void ResetRequisites()
+    {
+        _returnFocus = true;
+        _requisitesReset++;
+    }
 
     private void ApplyRequisites(JuridicalRequisitesValue result)
     {
         var value = result.Card;
         if (_card is null || result.ContextVersion != _requisitesVersion || value.КодТерритории != _card.КодТерритории) return;
+        _returnFocus = true;
         _card.От = value.От; _card.До = value.До; _card.КодОргПравФормы = value.КодОргПравФормы;
         _card.КраткоеНазваниеРус = value.КраткоеНазваниеРус; _card.КраткоеНазваниеРусРП = value.КраткоеНазваниеРусРП;
         _card.КраткоеНазваниеЛат = value.КраткоеНазваниеЛат; _card.ПолноеНазвание = value.ПолноеНазвание;
@@ -372,11 +392,16 @@
         var address = Config["URI_bank_search"];
         if (string.IsNullOrWhiteSpace(address)) { _error = "Не настроен адрес поиска банка."; return; }
         var request = _bank.Begin(true, _card.КодТерритории);
+        var version = _operationVersion;
+        var fields = (_card.БИК, _card.SWIFT, _card.КорСчет, _card.БИКРКЦ);
         await AdvancedSearch.OpenRecoverableAsync(QueryHelpers.AddQueryString(address, "returnFormat", "items"), true,
             Guid.NewGuid().ToString("N"), token => Task.FromResult(!_disposed), (_, _) => Task.CompletedTask,
             (value, token) =>
             {
-                if (value.ValueKind != JsonValueKind.Array || value.GetArrayLength() == 0 || _card is null)
+                if (_disposed || version != _operationVersion || token.IsCancellationRequested || _busy || _card is null ||
+                    fields != (_card.БИК, _card.SWIFT, _card.КорСчет, _card.БИКРКЦ))
+                    return Task.FromResult(ClaySelectReturnDecision.Stale);
+                if (value.ValueKind != JsonValueKind.Array || value.GetArrayLength() != 1 || value[0].ValueKind != JsonValueKind.Object)
                     return Task.FromResult(ClaySelectReturnDecision.Rejected);
                 var item = value[0];
                 string? Text(string name) => item.TryGetProperty(name, out var field) && field.ValueKind == JsonValueKind.String
