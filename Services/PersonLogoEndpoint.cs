@@ -41,11 +41,12 @@ public static class PersonLogoEndpoint
 
         int? personId = Positive(request.Query["id"]);
         var routeId = Positive(context.Request.RouteValues["id"]?.ToString());
+        if (request.RouteValues.ContainsKey("id") && routeId is null) return Placeholder();
         if (personId.HasValue && routeId.HasValue && personId != routeId) return Placeholder();
+        if (request.Query.ContainsKey("id") && personId is null) return Placeholder();
         personId ??= routeId;
         int? photoId = Positive(request.Query["phId"]);
-        if (request.Query.ContainsKey("id") && personId is null ||
-            request.Query.ContainsKey("phId") && photoId is null ||
+        if (request.Query.ContainsKey("phId") && photoId is null ||
             personId is null && photoId is null) return Placeholder();
         int? width = Positive(request.Query["w"]);
         int? height = Positive(request.Query["h"]);

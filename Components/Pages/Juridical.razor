@@ -146,6 +146,9 @@
         if (_sourceAddress == Navigation.Uri) return;
         _sourceAddress = Navigation.Uri;
         _operationVersion++;
+        _loadPending = false;
+        _request = null;
+        _error = null;
         _bank = new();
         _savedResult = null;
         _saveUncertain = false;
@@ -167,7 +170,9 @@
     {
         if (!_loadPending) return;
         _loadPending = false;
+        var version = _operationVersion;
         await LoadAsync();
+        if (!_disposed && version == _operationVersion) await InvokeAsync(StateHasChanged);
     }
 
     private async Task LoadAsync()
@@ -178,12 +183,14 @@
         try
         {
             var login = (await Auth.GetAuthenticationStateAsync()).User.Identity?.Name;
-            CurrentUser = await Employee.GetCurrentWithRolesAsync(Users, login, _lifetime.Token);
+            var current = await Employee.GetCurrentWithRolesAsync(Users, login, _lifetime.Token);
             if (version != _operationVersion) return;
+            CurrentUser = current;
             if (CurrentUser is not { Id: > 0 }) { _error = "Не удалось подтвердить текущего сотрудника."; return; }
-            _loaded = await JuridicalPersonData.ReadAsync(Persons, 0, _request.PersonId, false,
+            var loaded = await JuridicalPersonData.ReadAsync(Persons, 0, _request.PersonId, false,
                 cancellationToken: _lifetime.Token);
             if (version != _operationVersion) return;
+            _loaded = loaded;
             if (_loaded is null) { _error = "Юридическое лицо не найдено или недоступно."; return; }
             _card = _loaded.Card;
             if (Creating && !string.IsNullOrWhiteSpace(_request.Text)) _card.Кличка = _request.Text;
@@ -191,11 +198,13 @@
             _responsibleIds = Creating ? [CurrentUser.Id] : _loaded.ResponsibleIds.ToArray();
             _responsibleNames = Creating ? new() { [CurrentUser.Id] = CurrentUser.Name } : [];
             Types.Initialize(Creating ? [] : _loaded.TypeIds);
-            _forms = (await FormData.GetAllAsync(_lifetime.Token)).ToArray();
+            var forms = (await FormData.GetAllAsync(_lifetime.Token)).ToArray();
             if (version != _operationVersion) return;
+            _forms = forms;
             _requisitesVersion++;
             _ready = true;
         }
+        catch (Exception) when (_disposed || version != _operationVersion) { }
         catch (SqlException) { _error = "Не удалось загрузить юридическое лицо. Подробности ошибки приведены выше."; }
         finally { if (version == _operationVersion) _busy = false; }
     }

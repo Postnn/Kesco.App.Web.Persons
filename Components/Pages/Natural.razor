@@ -559,23 +559,25 @@
 
     private async Task ReturnSavedAsync(NaturalSavedResult saved)
     {
-        if (_deliveryPending) return;
+        if (_deliveryPending || _disposed || _completed) return;
+        var version = _version;
         _deliveryPending = true;
         try
         {
             if (saved.Id <= 0 || _dialog is null) return;
             var sent = await PersonEditorResult.ReturnAsync(JS, Navigation, Config, _dialog, _requestId,
                 saved.Id, saved.PersonId, saved.Label, saved.SectionId, _lifetime.Token);
+            if (version != _version || _disposed) return;
             if (sent) _completed = true;
             else _error = "Лицо сохранено, но результат не передан. Повторите возврат: повторная запись не будет выполнена.";
         }
         catch (Exception error) when (error is JSException or JSDisconnectedException or InvalidOperationException)
         {
-            _error = "Лицо сохранено, но результат не передан. Повторите возврат: повторная запись не будет выполнена.";
+            if (version == _version && !_disposed) _error = "Лицо сохранено, но результат не передан. Повторите возврат: повторная запись не будет выполнена.";
         }
         finally
         {
-            _deliveryPending = false;
+            if (version == _version) _deliveryPending = false;
         }
     }
 
@@ -749,6 +751,10 @@
             _error = _dialog.DeliveryError;
             return;
         }
+        var version = _version;
+        var card = _card;
+        using var pending = _savePending = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+        bool Current() => !_disposed && version == _version && ReferenceEquals(card, _card);
         _busy = true;
         _error = null;
         try
@@ -762,22 +768,31 @@
             };
             var dialog = await Dialogs.ShowExAsync<ConfirmDialog>("Удаление версии реквизитов", parameters,
                 new DialogOptionsEx { DragMode = MudDialogDragMode.Simple, BackdropClick = false });
-            if ((await dialog.Result).Canceled || _disposed) return;
-            var result = await NaturalPersonData.DeleteIsolatedAsync(Persons, Users, await PrincipalAsync(),
-                _card.КодКарточки, _card.КодЛица, _lifetime.Token, AllowHistoricalWrites);
+            if ((await dialog.Result).Canceled || !Current()) return;
+            var login = await PrincipalAsync();
+            if (!Current() || !CanDeleteVersion) return;
+            var result = await NaturalPersonData.DeleteIsolatedAsync(Persons, Users, login,
+                card.КодКарточки, card.КодЛица, pending.Token, AllowHistoricalWrites);
+            if (!Current()) return;
             if (result.Status != PersonSaveStatus.Saved)
             {
                 _error = "Версия не удалена: она отсутствует, принадлежит другому лицу, стала последней или недоступна для записи.";
                 return;
             }
-            _savedResult = new(_card.КодКарточки, result.NewId, _card.Кличка ?? "", _dialog?.SectionId);
+            _savedResult = new(card.КодКарточки, result.NewId, card.Кличка ?? "", _dialog?.SectionId);
             await ReturnSavedAsync(_savedResult);
         }
-        catch (SqlException)
+        catch (Exception) when (!Current()) { }
+        catch (Exception error) when (error is SqlException or PersonSaveUnknownOutcomeException)
         {
+            _saveUncertain = true;
             _error = "Не удалось удалить версию реквизитов. Подробности ошибки приведены выше.";
         }
-        finally { _busy = false; }
+        finally
+        {
+            if (_savePending == pending) _savePending = null;
+            if (Current()) _busy = false;
+        }
     }
 
     private async Task OpenTypesAsync()

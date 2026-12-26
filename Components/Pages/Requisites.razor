@@ -108,7 +108,7 @@
     private sealed record SavedRecord(int Id, int PersonId, string Label, int? SectionId);
     private bool Existing => _card?.КодЛица > 0;
     private bool CanWrite => !Existing || _loaded?.AccessLevel >= (int)PersonAccessLevel.ResponsibleForPerson;
-    private bool CanDelete => CanWrite && _card?.WhatDo == SaveAction.РедактироватьКарточку && _loaded?.CardCount > 1;
+    private bool CanDelete => _ready && CanWrite && _card?.WhatDo == SaveAction.РедактироватьКарточку && _loaded?.CardCount > 1;
     private IEnumerable<PersonFilterLookup> LegalForms => _forms.Where(item => item.PersonKind is null or 1);
 
     /// <inheritdoc />
@@ -140,6 +140,11 @@
         _operationLifetime.Dispose();
         _operationLifetime = new();
         _operationVersion++;
+        _loadPending = false;
+        _request = null;
+        _error = null;
+        _card = null;
+        _loaded = null;
         _savedValue = null;
         _saveUncertain = false;
         _ready = false;
@@ -161,7 +166,9 @@
     {
         if (!_loadPending) return;
         _loadPending = false;
+        var version = _operationVersion;
         await LoadAsync();
+        if (!_disposed && version == _operationVersion) await InvokeAsync(StateHasChanged);
     }
 
     private async Task LoadAsync()
@@ -178,11 +185,13 @@
             if (loaded is null) { _error = "Лицо или версия не найдены либо принадлежат другому владельцу."; return; }
             _loaded = loaded;
             _card = loaded.Card;
-            _forms = (await FormData.GetAllAsync(_lifetime.Token)).ToArray();
+            var forms = (await FormData.GetAllAsync(_lifetime.Token)).ToArray();
             if (version != _operationVersion) return;
+            _forms = forms;
             InitializePrefixes();
             _ready = true;
         }
+        catch (Exception) when (_disposed || version != _operationVersion) { }
         catch (SqlException) { _error = "Не удалось загрузить реквизиты. Подробности ошибки приведены выше."; }
         finally { if (version == _operationVersion) _busy = false; }
     }

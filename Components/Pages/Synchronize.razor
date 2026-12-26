@@ -4,7 +4,7 @@
 @using Clayzor.Lib.DALC
 @using Clayzor.Lib.Entities.Persons
 @inject DbManager PersonsDb
-@inject NavigationManager Navigation
+@implements IDisposable
 
 <PageTitle>Сравнение сотрудника с физлицом</PageTitle>
 <ClayEntityForm Loading="_busy" LoadingText="Сравнение сотрудника с физлицом…">
@@ -55,14 +55,38 @@
         _ => "Лицо или сотрудник не найдены либо недоступны."
     };
 
+    private CancellationTokenSource? _pending;
+
     /// <inheritdoc />
-    protected override async Task OnAfterRenderAsync(bool firstRender)
+    protected override async Task OnParametersSetAsync()
     {
-        if (!firstRender) return;
-        var result = await PersonEmployeeComparisonData.ReadAsync(PersonsDb, UsersDb, IdPerson, IdEmployee);
-        _status = result.Status;
-        if (result.Snapshot is not null) _result = PersonEmployeeComparison.Compare(result.Snapshot);
-        _busy = false;
-        StateHasChanged();
+        _pending?.Cancel();
+        using var pending = _pending = new CancellationTokenSource();
+        _busy = true;
+        _result = null;
+        _status = null;
+        try
+        {
+            var result = await PersonEmployeeComparisonData.ReadAsync(PersonsDb, UsersDb, IdPerson, IdEmployee, pending.Token);
+            if (pending.IsCancellationRequested) return;
+            _status = result.Status;
+            if (result.Snapshot is not null) _result = PersonEmployeeComparison.Compare(result.Snapshot);
+        }
+        catch (Exception) when (pending.IsCancellationRequested) { }
+        catch (Microsoft.Data.SqlClient.SqlException)
+        {
+            _status = PersonComparisonReadStatus.AccessDenied;
+        }
+        finally
+        {
+            if (_pending == pending)
+            {
+                _pending = null;
+                _busy = false;
+            }
+        }
     }
+
+    /// <inheritdoc />
+    public void Dispose() => _pending?.Cancel();
 }

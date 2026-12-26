@@ -29,7 +29,7 @@
         @if (_error is not null) { <ClayAlert Severity="Severity.Warning" Message="@_error" /> }
         @if (_ready && _model is not null)
         {
-            <ClayEditorFocusScope Label="Поля контакта" Ready="_ready" Inert="_busy || !CanWrite">
+            <ClayEditorFocusScope Label="Поля контакта" Ready="_ready" Inert="_busy || !CanWrite || _savedValue is not null || _saveUncertain">
                 <ClayDropDownList TItem="PersonContactType" TValue="int" Items="_types" ValueSelector="@(item => item.Id)"
                     TextSelector="@(item => item.Name)" Value="@_model.ContactTypeId" ValueChanged="ChangeType" Options="_typeOptions" />
                 <ClaySelect TItem="PersonLinkLookup" TValue="int?" DataSource="_linkSource"
@@ -129,6 +129,19 @@
         _operationLifetime.Dispose();
         _operationLifetime = new();
         _operationVersion++;
+        _loadPending = false;
+        _request = null;
+        _error = null;
+        _ready = false;
+        _busy = true;
+        _model = null;
+        _types = [];
+        _dialog = null;
+        CurrentUser = null;
+        _linkSource?.Dispose();
+        _linkSource = null;
+        _previewVersion++;
+        _deliveryPending = false;
         _savedValue = null;
         _saveUncertain = false;
         try
@@ -148,7 +161,9 @@
     {
         if (!_loadPending) return;
         _loadPending = false;
+        var version = _operationVersion;
         await LoadAsync();
+        if (!_disposed && version == _operationVersion) await InvokeAsync(StateHasChanged);
     }
 
     private async Task LoadAsync()
@@ -200,13 +215,14 @@
             _ready = true;
             await PreviewAsync();
         }
+        catch (Exception) when (_disposed || version != _operationVersion) { }
         catch (SqlException) { _error = "Не удалось загрузить контакт. Подробности ошибки приведены выше."; }
         finally { if (version == _operationVersion) _busy = false; }
     }
 
     private void ChangeInput(Action<PersonContact> change)
     {
-        if (_model is null) return;
+        if (_model is null || _savedValue is not null || _saveUncertain) return;
         change(_model);
         _previewVersion++;
         if (_model.ContactTypeId is >= 20 and < 40)
@@ -382,7 +398,8 @@
 
     private async Task ReturnAsync(object value)
     {
-        if (_deliveryPending || _dialog is null) return;
+        if (_deliveryPending || _dialog is null || _disposed) return;
+        var version = _operationVersion;
         _deliveryPending = true;
         try
         {
@@ -393,9 +410,9 @@
                     ? await PersonEditorResult.ReturnAsync(JS, Navigation, Config, _dialog, _requestId,
                         contact.Id, contact.OwnerPersonId, contact.ContactText, _dialog.SectionId, _lifetime.Token)
                     : await ClayDialogResult.ReturnAsync(JS, Navigation, Config, value, false);
-            if (!sent) _error = "Результат сохранён, но не передан. Повторная запись не будет выполнена.";
+            if (version == _operationVersion && !sent) _error = "Результат сохранён, но не передан. Повторная запись не будет выполнена.";
         }
-        finally { _deliveryPending = false; }
+        finally { if (version == _operationVersion) _deliveryPending = false; }
     }
 
     private async Task CancelAsync()

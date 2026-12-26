@@ -116,6 +116,7 @@
     private bool _deliveryPending;
     private LinkSavedResult? _savedResult;
     private int _version;
+    private CancellationTokenSource _editLifetime = new();
     private int _focusVersion;
 
     [Inject(Key = "DS_person")] private DbManager Persons { get; set; } = null!;
@@ -130,6 +131,9 @@
     /// <inheritdoc />
     protected override void OnParametersSet()
     {
+        _editLifetime.Cancel();
+        _editLifetime.Dispose();
+        _editLifetime = new();
         _pending?.Cancel();
         _version++;
         _request = null;
@@ -321,14 +325,17 @@
             _error = "Описание не должно превышать 300 символов.";
             return;
         }
+        var version = _version;
         _busy = true;
         _error = null;
         try
         {
             var login = (await Auth.GetAuthenticationStateAsync()).User.Identity?.Name;
+            if (_disposed || version != _version) return;
             var request = new PersonLinkWriteRequest(_request.Id, (ТипыСвязейЛиц)_typeId.Value,
                 _parentId, _childId, _from, _to, _description, _parameter, FixedPersonId, FixedParent, _original);
-            var result = await PersonLinkData.SaveAsync(Persons, Users, login, request, _lifetime.Token);
+            var result = await PersonLinkData.SaveAsync(Persons, Users, login, request, _editLifetime.Token);
+            if (_disposed || version != _version) return;
             if (result.Status is PersonLinkWriteStatus.Saved or PersonLinkWriteStatus.NoChanges)
             {
                 _savedResult = new(result.LinkId, $"{_parentItem?.Name} / {_childItem?.Name}");
@@ -337,6 +344,7 @@
             else
                 _error = WriteError(result.Status);
         }
+        catch (Exception) when (_disposed || version != _version) { }
         catch (PersonSaveUnknownOutcomeException)
         {
             _saveUncertain = true;
@@ -348,7 +356,7 @@
         }
         finally
         {
-            _busy = false;
+            if (version == _version) _busy = false;
         }
     }
 
@@ -365,6 +373,7 @@
             _error = _dialog.DeliveryError;
             return;
         }
+        var version = _version;
         _busy = true;
         _error = null;
         try
@@ -378,10 +387,12 @@
             };
             var dialog = await Dialogs.ShowExAsync<ConfirmDialog>("Удаление связи", parameters,
                 new DialogOptionsEx { DragMode = MudDialogDragMode.Simple, BackdropClick = false });
-            if ((await dialog.Result).Canceled || _disposed) return;
+            if ((await dialog.Result).Canceled || _disposed || version != _version) return;
             var login = (await Auth.GetAuthenticationStateAsync()).User.Identity?.Name;
+            if (_disposed || version != _version) return;
             var result = await PersonLinkData.DeleteAsync(Persons, Users, login,
-                new(_request.Id, _original, FixedPersonId, FixedParent), _lifetime.Token);
+                new(_request.Id, _original, FixedPersonId, FixedParent), _editLifetime.Token);
+            if (_disposed || version != _version) return;
             if (result.Status == PersonLinkWriteStatus.Deleted)
             {
                 _savedResult = new(result.LinkId, $"{_parentItem?.Name} / {_childItem?.Name}");
@@ -389,6 +400,7 @@
             }
             else _error = WriteError(result.Status);
         }
+        catch (Exception) when (_disposed || version != _version) { }
         catch (PersonSaveUnknownOutcomeException)
         {
             _saveUncertain = true;
@@ -400,13 +412,14 @@
         }
         finally
         {
-            _busy = false;
+            if (version == _version) _busy = false;
         }
     }
 
     private async Task ReturnSavedAsync(LinkSavedResult saved)
     {
-        if (_deliveryPending) return;
+        if (_deliveryPending || _completed || _disposed) return;
+        var version = _version;
         _deliveryPending = true;
         try
         {
@@ -424,22 +437,24 @@
             var choice = new PersonChoice(saved.Id, saved.Label);
             var sent = _dialog.Return switch
             {
-                PersonReturnMode.Clay => await JS.InvokeAsync<bool>("claySelectAdvancedSearch.returnValue", _lifetime.Token,
+                PersonReturnMode.Clay => await JS.InvokeAsync<bool>("claySelectAdvancedSearch.returnValue", _editLifetime.Token,
                     _requestId, new[] { new { value = saved.Id, label = saved.Label } }),
                 PersonReturnMode.Mvc => await ClayDialogResult.ReturnAsync(JS, Navigation, Config,
                     new[] { new { value = saved.Id.ToString(), label = saved.Label } }, false),
                 _ => await ClayDialogResult.ReturnAsync(JS, Navigation, Config, PersonDialogResult.LegacyText(choice), false)
             };
+            if (_disposed || version != _version) return;
             if (sent) _completed = true;
             else _error = "Изменение записано, но результат не передан. Повторите возврат: повторная запись не будет выполнена.";
         }
+        catch (Exception) when (_disposed || version != _version) { }
         catch (Exception error) when (error is JSException or JSDisconnectedException or InvalidOperationException)
         {
             _error = "Изменение записано, но результат не передан. Повторите возврат: повторная запись не будет выполнена.";
         }
         finally
         {
-            _deliveryPending = false;
+            if (version == _version) _deliveryPending = false;
         }
     }
 
@@ -551,6 +566,8 @@
         _disposed = true;
         _pending?.Cancel();
         _pending?.Dispose();
+        _editLifetime.Cancel();
+        _editLifetime.Dispose();
         _lifetime.Cancel();
         _lifetime.Dispose();
         DisposeSources();
