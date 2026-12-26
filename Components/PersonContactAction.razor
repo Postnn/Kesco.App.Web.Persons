@@ -1,0 +1,110 @@
+@using Clayzor.Lib.DALC
+@using Clayzor.Lib.Entities.Persons
+@using Kesco.App.Web.Persons.Services
+@implements IDisposable
+@inject IServiceProvider Services
+
+@if (_client is not null && Target.Destination() is not null)
+{
+    var generation = _generation;
+    <ClayButton @key="generation" Icon="@Icon" Text="@Label" OnClick="@(() => ActAsync(generation))" Disabled="@(_busy || _unknown)" />
+    @if (_error is not null)
+    {
+        <span role="alert">@_error</span>
+    }
+}
+
+@code {
+    /// <summary>Строка, которую видит пользователь.</summary>
+    [Parameter, EditorRequired] public PersonContactTarget Target { get; set; } = null!;
+
+    private string Label => Target.Type switch { 40 or -2 => "Написать", 50 => "Открыть ссылку", _ => "Позвонить" };
+    private string Icon => Target.Type switch
+    {
+        40 or -2 => Icons.Material.Filled.Email,
+        50 => Icons.Material.Filled.OpenInNew,
+        _ => Icons.Material.Filled.Phone
+    };
+
+    private IPersonContactClient? _client;
+    private PersonContactTarget? _owner;
+    private CancellationTokenSource? _pending;
+    private bool _busy, _unknown, _disposed;
+    private long _generation;
+    private string? _error;
+
+    /// <inheritdoc />
+    protected override void OnParametersSet()
+    {
+        if (_owner == Target) return;
+        _pending?.Cancel();
+        _pending = null;
+        _generation++;
+        _owner = Target;
+        _busy = _unknown = false;
+        _error = null;
+        _client = Services.GetService<IPersonContactClient>();
+    }
+
+    private async Task<bool> StillAvailableAsync(PersonContactTarget target, CancellationToken token)
+    {
+        var persons = Services.GetRequiredKeyedService<DbManager>("DS_person");
+        if (target.ContactId is int id)
+        {
+            var row = await PersonContactData.ReadAsync(persons, id, target.PersonId, token);
+            if (row is null || row.OwnerPersonId != target.PersonId || row.Id != id || row.AccessLevel <= 0 ||
+                row.ContactTypeId != target.Type || row.ContactText != target.Text) return false;
+            if (target.Type is not (>= 20 and <= 39)) return true;
+            return !string.IsNullOrEmpty(row.PhoneNumber) && target.Phone.TrimStart('+') ==
+                row.CountryPhoneCode + row.CityPhoneCode + row.PhoneNumber;
+        }
+        var users = Services.GetRequiredKeyedService<DbManager>("DS_user");
+        var info = await PersonInfoData.ReadAsync(persons, users, target.PersonId, token);
+        return info?.Id == target.PersonId && info.Contacts.Any(x => x.ContactType == target.Type &&
+            x.Text == target.Text && x.PhoneNumber == target.Phone);
+    }
+
+    private async Task ActAsync(long generation)
+    {
+        if (generation != _generation || _busy || _unknown || _disposed || _client is null || Target.Destination() is not { } address) return;
+        using var pending = _pending = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var target = Target;
+        var token = pending.Token;
+        _busy = true;
+        _error = null;
+        var sent = false;
+        try
+        {
+            if (!await StillAvailableAsync(target, token)) throw new InvalidOperationException();
+            token.ThrowIfCancellationRequested();
+            var confirmed = await _client.ConfirmAsync(target, token).WaitAsync(token);
+            token.ThrowIfCancellationRequested();
+            if (confirmed != address || !await StillAvailableAsync(target, token)) throw new InvalidOperationException();
+            token.ThrowIfCancellationRequested();
+            sent = true;
+            var accepted = await _client.SendAsync(target, address, token).WaitAsync(token);
+            if (_pending == pending && !accepted) _error = "Клиент отклонил команду.";
+        }
+        catch (Exception)
+        {
+            if (_pending != pending || _disposed) return;
+            _unknown = sent;
+            _error = sent ? "Исход команды неизвестен. Проверьте результат." : "Не удалось подтвердить адресата.";
+        }
+        finally
+        {
+            if (_pending == pending)
+            {
+                _pending = null;
+                _busy = false;
+            }
+        }
+    }
+
+    /// <inheritdoc />
+    public void Dispose()
+    {
+        _disposed = true;
+        _pending?.Cancel();
+    }
+}

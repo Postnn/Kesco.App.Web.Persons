@@ -262,6 +262,7 @@ else
                                                     Disabled="@(!PersonAccessPolicy.CanEditContact(state.AccessLevel, state.Available, row.ChangedBy, CurrentUser.Id) || _savingActual)"
                                                     OnClick="@(() => EditPropsAsync(definition, row))" />
                                         <MudText Inline="true">@ContactText(row).Text</MudText>
+                                        <PersonContactAction Target="@(new PersonContactTarget(PersonId, row.Id, row.Order, ContactText(row).Text, ContactText(row).Phone))" />
                                         @if (!string.IsNullOrWhiteSpace(ContactText(row).Phone))
                                         {
                                             <MudText Inline="true" Class="mud-text-secondary">Телефон: @ContactText(row).Phone</MudText>
