@@ -1,0 +1,90 @@
+using System.Xml;
+using System.Xml.Linq;
+using Clayzor.Lib.DALC;
+using Clayzor.Lib.Entities.Inventory;
+using Clayzor.Lib.Entities.Persons;
+
+namespace Kesco.App.Web.Persons.Services;
+
+/// <summary>Совместимость с клиентом wsdirect. До приёмки маршрут остаётся у legacy.</summary>
+public static class PersonSoapAdapter
+{
+    private static readonly XNamespace Soap = "http://schemas.xmlsoap.org/soap/envelope/";
+    private static readonly XNamespace Ns = "http://tempuri.org/";
+
+    /// <summary>Обрабатывает запрос SOAP 1.1 в контексте Windows. В Program не зарегистрирован.</summary>
+    public static async Task<IResult> HandleAsync(HttpContext context,
+        [FromKeyedServices("DS_user")] DbManager users,
+        [FromKeyedServices("DS_person")] DbManager persons,
+        [FromKeyedServices("DS_doc")] DbManager documents, CancellationToken token)
+    {
+        context.Response.Headers.CacheControl = "no-store";
+        if (context.User.Identity is not { IsAuthenticated: true, Name: { Length: > 0 } name })
+            return Results.Unauthorized();
+        var request = context.Request;
+        if (request.Method != "POST" || request.ContentType?.Split(';')[0].Trim()
+            .Equals("text/xml", StringComparison.OrdinalIgnoreCase) != true) return Results.StatusCode(415);
+        if (request.ContentLength > 262144) return Results.StatusCode(413);
+        try
+        {
+            using var reader = XmlReader.Create(request.Body, new XmlReaderSettings
+            {
+                Async = true, DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, MaxCharactersInDocument = 262144
+            });
+            var doc = await XDocument.LoadAsync(reader, LoadOptions.None, token);
+            if (doc.Root?.Name != Soap + "Envelope" ||
+                doc.Root.Elements(Soap + "Body").ToArray() is not [var body] ||
+                body.Elements().ToArray() is not [var operation] || operation.Name.Namespace != Ns ||
+                request.Headers["SOAPAction"].ToString().Trim('"') != Ns.NamespaceName + operation.Name.LocalName)
+                return Fault(true);
+            var method = operation.Name.LocalName;
+            var inputs = operation.Elements().ToArray();
+            string[] names = method switch
+            {
+                "Search" or "SearchBIK" or "SearchSWIFT" => ["searchText", "searchParams"],
+                "GetCaption" => ["id"],
+                "GetPersonID" => [],
+                _ => throw new FormatException()
+            };
+            if (!inputs.Select(x => x.Name).SequenceEqual(names.Select(n => Ns + n)) ||
+                inputs.Any(x => x.HasElements)) return Fault(true);
+
+            var actor = await Employee.GetCurrentWithRolesAsync(users, name, token);
+            if (actor is not { Id: > 0 }) return Results.StatusCode(403);
+            var result = new XElement(Ns + (method + "Response"));
+            void Add(object value) => result.Add(new XElement(Ns + (method + "Result"), value));
+            switch (method)
+            {
+                case "GetCaption":
+                    Add(await PersonSoapData.CaptionAsync(persons, actor, (int)inputs[0], token));
+                    break;
+                case "GetPersonID":
+                    Add(await PersonSoapData.DocumentPersonAsync(documents, actor, token));
+                    break;
+                case "Search":
+                    Add(await PersonSoapSearch.SearchAsync(persons, actor, inputs[0].Value, inputs[1].Value, token));
+                    break;
+                case "SearchBIK":
+                case "SearchSWIFT":
+                    var bank = await PersonSoapSearch.BankAsync(persons, actor, method == "SearchSWIFT",
+                        inputs[0].Value, inputs[1].Value, token);
+                    Add(bank.Matches);
+                    result.Add(new XElement(Ns + "id", bank.Id));
+                    break;
+            }
+            return Envelope(result, 200);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+        catch (Exception error) when (error is XmlException or FormatException or OverflowException) { return Fault(true); }
+        catch (Exception) { return Fault(false); }
+    }
+
+    private static IResult Fault(bool client) => Envelope(new XElement(Soap + "Fault",
+        new XElement("faultcode", client ? "soap:Client" : "soap:Server"),
+        new XElement("faultstring", client ? "Неверные параметры запроса." : "Ошибка чтения данных.")), 500);
+
+    private static IResult Envelope(XElement value, int status) => Results.Text(
+        new XElement(Soap + "Envelope", new XAttribute(XNamespace.Xmlns + "soap", Soap.NamespaceName),
+            new XElement(Soap + "Body", value)).ToString(SaveOptions.DisableFormatting),
+        "text/xml", System.Text.Encoding.UTF8, status);
+}
