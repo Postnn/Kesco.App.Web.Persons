@@ -22,6 +22,10 @@
                          Title="@ConfiguredLink("URI_natural_form").Error">Новое физическое лицо</MudMenuItem>
             <MudMenuItem OnClick="SearchAsync">Поиск лица</MudMenuItem>
             <MudMenuItem OnClick="PrintAsync">Печать</MudMenuItem>
+            @if (_access is not null && PersonAccessPolicy.CanDeletePerson(_access.Level, _access.Verified))
+            {
+                <MudMenuItem OnClick="OpenDeleteAsync">Удалить</MudMenuItem>
+            }
         </ClayMenu>
         @if (_access is not null && PersonAccessPolicy.CanCheckPerson(_access.Level))
         {
@@ -1149,6 +1153,18 @@ else
 
     private async Task SearchAsync() => await Windows.OpenAsync(
         Navigation.ToAbsoluteUri("Search").AbsoluteUri, "persons-search", _lifetime.Token);
+    private async Task OpenDeleteAsync()
+    {
+        var access = await PersonAccessData.ReadSnapshotAsync(Persons, PersonId);
+        if (access is null || !PersonAccessPolicy.CanDeletePerson(access.Level, access.Verified)) return;
+        var dialog = await Dialogs.ShowExAsync<PersonDeleteDialog>("Удаление лица",
+            new DialogParameters<PersonDeleteDialog>(),
+            new DialogOptionsEx { DragMode = MudDialogDragMode.Simple, BackdropClick = false });
+        if (await dialog.Result is not { Canceled: false, Data: int replacementId }) return;
+        if (replacementId > 0) Navigation.NavigateTo($"Dossier?id={replacementId}");
+        else await ClayDialogResult.ReturnAsync(JS, Navigation, Config, 0, false);
+    }
+
     private async Task PrintAsync() => await JS.InvokeVoidAsync("window.print");
     private async Task ToggleChangesAsync()
     {

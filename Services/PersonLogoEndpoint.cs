@@ -20,6 +20,8 @@ public static class PersonLogoEndpoint
         endpoints.MapGet("/PersonLogo", HandleAsync).RequireAuthorization();
         endpoints.MapGet("/Assets/Logo", HandleAsync).RequireAuthorization();
         endpoints.MapGet("/Assets.aspx/Logo", HandleAsync).RequireAuthorization();
+        endpoints.MapGet("/Assets/Logo/{id:int}", HandleAsync).RequireAuthorization();
+        endpoints.MapGet("/Assets.aspx/Logo/{id:int}", HandleAsync).RequireAuthorization();
     }
 
     /// <summary>Проверяет владельца и версию изображения до условного ответа.</summary>
@@ -29,7 +31,7 @@ public static class PersonLogoEndpoint
         if (context.User.Identity is not { IsAuthenticated: true }) return Results.Unauthorized();
         var request = context.Request;
         var response = context.Response;
-        response.Headers.CacheControl = "private, no-cache";
+        response.Headers.CacheControl = "private, no-store";
 
         IResult Placeholder()
         {
@@ -38,6 +40,9 @@ public static class PersonLogoEndpoint
         }
 
         int? personId = Positive(request.Query["id"]);
+        var routeId = Positive(context.Request.RouteValues["id"]?.ToString());
+        if (personId.HasValue && routeId.HasValue && personId != routeId) return Placeholder();
+        personId ??= routeId;
         int? photoId = Positive(request.Query["phId"]);
         if (request.Query.ContainsKey("id") && personId is null ||
             request.Query.ContainsKey("phId") && photoId is null ||
@@ -62,11 +67,14 @@ public static class PersonLogoEndpoint
         var modified = DateTime.SpecifyKind(photo.ChangedAt.Value, DateTimeKind.Utc);
         var tag = $"\"logo-{(photoId.HasValue ? "phid" : "pid")}{photoId ?? personId}-t{modified.Ticks}" +
             $"-w{width ?? 0}-h{height ?? 0}-{Convert.ToHexString(SHA256.HashData(photo.Bytes))}\"";
-        response.Headers.ETag = tag;
-        response.Headers.LastModified = modified.ToString("R", CultureInfo.InvariantCulture);
-
         try
         {
+            var identified = Image.Identify(photo.Bytes);
+            if (identified.Width <= 0 || identified.Height <= 0 || (long)identified.Width * identified.Height > MaxPixels)
+                return Placeholder();
+            response.Headers.ETag = tag;
+            response.Headers.LastModified = modified.ToString("R", CultureInfo.InvariantCulture);
+            response.Headers.CacheControl = "private, no-cache";
             using var image = Image.Load(photo.Bytes);
             if (image.Width <= 0 || image.Height <= 0 || (long)image.Width * image.Height > MaxPixels) return Placeholder();
             var targetWidth = height.HasValue ? (long)height.Value * image.Width / image.Height : width ?? image.Width;
@@ -79,6 +87,10 @@ public static class PersonLogoEndpoint
             using var output = new MemoryStream();
             resized.SaveAsGif(output);
             return Results.Bytes(output.ToArray(), "image/gif");
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
         }
         catch (Exception error) when (error is not SqlException)
         {

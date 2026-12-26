@@ -1,0 +1,188 @@
+using Clayzor.Lib.DALC;
+using Clayzor.Lib.Entities.Persons;
+
+namespace Kesco.App.Web.Persons.Services;
+
+/// <summary>Состояние раздельных предпросмотров и однократного подтверждения удаления.</summary>
+public sealed class PersonDeleteSession : IDisposable
+{
+    private readonly DbManager _sourcePersons;
+    private readonly DbManager _replacementPersons;
+    private readonly DbManager _users;
+    private readonly string? _windowsPrincipal;
+    private CancellationTokenSource? _sourceCts;
+    private CancellationTokenSource? _replacementCts;
+    private bool _disposed;
+
+    /// <summary>Создаёт сессию с независимыми чтениями сторон.</summary>
+    public PersonDeleteSession(DbManager sourcePersons, DbManager replacementPersons,
+        DbManager users, string? windowsPrincipal = null)
+    {
+        _sourcePersons = sourcePersons;
+        _replacementPersons = replacementPersons;
+        _users = users;
+        _windowsPrincipal = windowsPrincipal;
+        ExecutionAllowed = PersonDeleteWriteGate.IsAllowed(users);
+    }
+
+    /// <summary>Текущий источник удаления.</summary>
+    public int? SourceId { get; private set; }
+    /// <summary>Текущая замена.</summary>
+    public int? ReplacementId { get; private set; }
+    /// <summary>Явно выбранный режим.</summary>
+    public PersonDeleteMode Mode { get; private set; }
+    /// <summary>Разрешён изолированный вызов записи.</summary>
+    public bool ExecutionAllowed { get; }
+    /// <summary>Загружается источник.</summary>
+    public bool LoadingSource { get; private set; }
+    /// <summary>Загружается замена.</summary>
+    public bool LoadingReplacement { get; private set; }
+    /// <summary>Выполняется запись.</summary>
+    public bool Executing { get; private set; }
+    /// <summary>Исход записи неизвестен, повтор запрещён.</summary>
+    public bool Uncertain { get; private set; }
+    /// <summary>Результат успешной операции.</summary>
+    public int? Result { get; private set; }
+    /// <summary>Текущий предпросмотр источника.</summary>
+    public PersonDeleteParty? SourcePreview { get; private set; }
+    /// <summary>Текущий предпросмотр замены.</summary>
+    public PersonDeleteParty? ReplacementPreview { get; private set; }
+    /// <summary>Последняя подготовленная пара.</summary>
+    public PersonDeletePreview? ConfirmationPreview { get; private set; }
+
+    /// <summary>Проверяет возможность перейти к подтверждению.</summary>
+    public bool CanExecute => ExecutionAllowed && !Executing && !Uncertain && !LoadingSource && !LoadingReplacement &&
+        SourcePreview is { CanDelete: true } && Mode != PersonDeleteMode.Unspecified &&
+        (Mode != PersonDeleteMode.WithReplacement || ReplacementPreview is not null) &&
+        (Mode != PersonDeleteMode.WithoutReplacement || ReplacementId is null);
+
+    /// <summary>Меняет источник, немедленно очищает его превью и отменяет прежнее чтение.</summary>
+    public Task SetSourceAsync(int? value)
+    {
+        if (SourceId == value) return Task.CompletedTask;
+        SourceId = value;
+        SourcePreview = null;
+        Invalidate();
+        if (value is not > 0) return Task.CompletedTask;
+        LoadingSource = true;
+        return LoadSourceAsync(value.Value);
+    }
+
+    /// <summary>Меняет замену, немедленно очищает её превью и отменяет прежнее чтение.</summary>
+    public Task SetReplacementAsync(int? value)
+    {
+        if (ReplacementId == value) return Task.CompletedTask;
+        ReplacementId = value;
+        ReplacementPreview = null;
+        Invalidate();
+        if (value is not > 0) return Task.CompletedTask;
+        LoadingReplacement = true;
+        return LoadReplacementAsync(value.Value);
+    }
+
+    /// <summary>Меняет режим и сбрасывает согласие.</summary>
+    public void SetMode(PersonDeleteMode value)
+    {
+        if (Mode == value) return;
+        Mode = value;
+        Invalidate();
+    }
+
+    /// <summary>Формирует снимок подтверждения из текущих сторон без вызова записи.</summary>
+    public PersonDeletePreview? CreateConfirmation()
+    {
+        if (!CanExecute || SourcePreview is null) return null;
+        var sourceId = SourcePreview.PersonId;
+        var replacementId = ReplacementPreview?.PersonId;
+        if (sourceId <= 0 || replacementId == sourceId ||
+            Mode == PersonDeleteMode.WithReplacement && replacementId is null ||
+            Mode == PersonDeleteMode.WithoutReplacement && replacementId is not null)
+            return null;
+        ConfirmationPreview = new PersonDeletePreview(new PersonDeleteConfirmation(Mode, SourcePreview, ReplacementPreview));
+        return ConfirmationPreview;
+    }
+
+    /// <summary>Выполняет один вызов, блокирует повтор после неизвестного исхода.</summary>
+    public async Task<PersonDeleteResult> ExecuteAsync()
+    {
+        var preview = CreateConfirmation();
+        if (preview is null) return new(PersonDeleteStatus.Invalid);
+        Executing = true;
+        try
+        {
+            var result = await PersonDeleteData.ExecuteConfirmedAsync(_sourcePersons, _users,
+                _windowsPrincipal, preview.Confirmation);
+            if (result.Status == PersonDeleteStatus.Ready) Result = result.ReplacementPersonId;
+            return result;
+        }
+        catch (Exception)
+        {
+            Uncertain = true;
+            return new(PersonDeleteStatus.Conflict);
+        }
+        finally { Executing = false; }
+    }
+
+    private async Task LoadSourceAsync(int personId)
+    {
+        var cts = _sourceCts = new CancellationTokenSource();
+        try
+        {
+            var party = await PersonDeleteData.ReadPartyAsync(_sourcePersons, personId, cts.Token);
+            if (_sourceCts == cts && !cts.IsCancellationRequested) SourcePreview = party;
+        }
+        catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
+        finally
+        {
+            if (_sourceCts == cts)
+            {
+                LoadingSource = false;
+                _sourceCts = null;
+            }
+            cts.Dispose();
+        }
+    }
+
+    private async Task LoadReplacementAsync(int personId)
+    {
+        var cts = _replacementCts = new CancellationTokenSource();
+        try
+        {
+            var party = await PersonDeleteData.ReadPartyAsync(_replacementPersons, personId, cts.Token);
+            if (_replacementCts == cts && !cts.IsCancellationRequested) ReplacementPreview = party;
+        }
+        catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
+        finally
+        {
+            if (_replacementCts == cts)
+            {
+                LoadingReplacement = false;
+                _replacementCts = null;
+            }
+            cts.Dispose();
+        }
+    }
+
+    private void Invalidate()
+    {
+        ConfirmationPreview = null;
+        Result = null;
+        Uncertain = false;
+        _sourceCts?.Cancel();
+        _sourceCts?.Dispose();
+        _sourceCts = null;
+        LoadingSource = false;
+        _replacementCts?.Cancel();
+        _replacementCts?.Dispose();
+        _replacementCts = null;
+        LoadingReplacement = false;
+    }
+
+    /// <inheritdoc />
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        Invalidate();
+    }
+}

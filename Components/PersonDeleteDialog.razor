@@ -1,0 +1,142 @@
+@using Clayzor.Lib.DALC
+@using Clayzor.Lib.Entities.Inventory
+@using Clayzor.Lib.Entities.Persons
+@using Clayzor.Lib.Web.Controls.Components.Select
+@using Clayzor.Lib.Web.DBSelect.Persons
+@using Kesco.App.Web.Persons.Services
+@implements IDisposable
+@inject DbManager PersonsDb
+@inject IDialogService Dialogs
+
+<MudDialog>
+    <DialogContent>
+        @if (_session is not null)
+        {
+            <ClaySelect TItem="PersonLookup" TValue="int?" DataSource="SourceSelect" Options="_sourceOptions"
+                        ValueSelector="@(person => (int?)person.Id)" TextSelector="@(person => person.Name)"
+                        Value="_sourceId" ValueChanged="@(ChangeSourceAsync)" />
+            <div data-preview="source">@PreviewText(_session.SourcePreview, _session.LoadingSource)</div>
+            <ClayCheckbox State="_withoutReplacement" StateChanged="@(value => SetWithoutReplacement(value == true))" Label="Удалить без замещения" />
+            <ClayCheckbox State="_withReplacement" StateChanged="@(value => SetWithReplacement(value == true))" Label="Заместить другим лицом" />
+            @if (_session.Mode == PersonDeleteMode.WithReplacement)
+            {
+                <ClaySelect TItem="PersonLookup" TValue="int?" DataSource="_replacementSelect" Options="_replacementOptions"
+                            ValueSelector="@(person => (int?)person.Id)" TextSelector="@(person => person.Name)"
+                            Value="_replacementId" ValueChanged="@(ChangeReplacementAsync)" />
+                <div data-preview="replacement">@PreviewText(_session.ReplacementPreview, _session.LoadingReplacement)</div>
+            }
+            @if (!_session.ExecutionAllowed)
+            {
+                <MudAlert Severity="Severity.Warning">Выполнение удаления отключено на этом стенде.</MudAlert>
+            }
+            @if (_session.Uncertain)
+            {
+                <MudAlert Severity="Severity.Error">Исход удаления неизвестен. Повторная команда запрещена до сверки.</MudAlert>
+            }
+            @if (_error is not null)
+            {
+                <MudAlert Severity="Severity.Warning">@_error</MudAlert>
+            }
+        }
+    </DialogContent>
+    <DialogActions>
+        <ClayToolbarButton Options="_delete" Disabled="@(!CanExecute)" OnClick="RequestDeleteAsync" />
+        <ClayToolbarButton Options="_cancel" OnClick="Cancel" />
+    </DialogActions>
+</MudDialog>
+
+@code {
+    private PersonDeleteSession? _session;
+    private PersonSelectDataSource? _replacementSelect;
+    private Func<DbManager, DbManager> _independentFactory = db => db.CreateIndependent();
+    private int? _sourceId, _replacementId;
+    private bool _withoutReplacement, _withReplacement;
+    private string? _error;
+    private readonly ClaySelectOptions _sourceOptions = new() { Label = "Удаляемое лицо", Required = true };
+    private readonly ClaySelectOptions _replacementOptions = new() { Label = "Замещающее лицо", Required = true };
+    private readonly ClayToolbarButtonOptions _delete = new() { Text = "Удалить", Color = Color.Error, Icon = Icons.Material.Filled.Delete };
+    private readonly ClayToolbarButtonOptions _cancel = new() { Text = "Отмена", Icon = Icons.Material.Filled.Close };
+
+    [CascadingParameter] private IMudDialogInstance Dialog { get; set; } = null!;
+    [Inject(Key = "DS_user")] private DbManager UsersDb { get; set; } = null!;
+    [Inject] private PersonSelectDataSource SourceSelect { get; set; } = null!;
+    [Inject] private Func<DbManager, DbManager>? IndependentFactory { get; set; }
+    private bool CanExecute => _session?.CanExecute == true && !_session.Uncertain;
+
+    /// <inheritdoc />
+    protected override void OnInitialized()
+    {
+        var independent = IndependentFactory ?? _independentFactory;
+        _replacementSelect = new PersonSelectDataSource(independent(PersonsDb));
+        _session = new PersonDeleteSession(PersonsDb, independent(PersonsDb), UsersDb);
+    }
+
+    private async Task ChangeSourceAsync(int? value)
+    {
+        _sourceId = value;
+        _error = null;
+        if (_session is not null) await _session.SetSourceAsync(value);
+    }
+
+    private async Task ChangeReplacementAsync(int? value)
+    {
+        _replacementId = value;
+        _error = null;
+        if (_session is not null) await _session.SetReplacementAsync(value);
+    }
+
+    private void SetWithoutReplacement(bool value)
+    {
+        _withoutReplacement = value;
+        if (value)
+        {
+            _withReplacement = false;
+            _session?.SetMode(PersonDeleteMode.WithoutReplacement);
+        }
+        else if (!_withReplacement) _session?.SetMode(PersonDeleteMode.Unspecified);
+    }
+
+    private void SetWithReplacement(bool value)
+    {
+        _withReplacement = value;
+        if (value)
+        {
+            _withoutReplacement = false;
+            _session?.SetMode(PersonDeleteMode.WithReplacement);
+        }
+        else if (!_withoutReplacement) _session?.SetMode(PersonDeleteMode.Unspecified);
+    }
+
+    private async Task RequestDeleteAsync()
+    {
+        if (_session?.CreateConfirmation() is not { } preview) return;
+        var source = preview.Confirmation.Source;
+        var replacement = preview.Confirmation.Replacement;
+        var message = $"Удалить лицо «{source.Nickname}»?";
+        if (replacement is not null) message += $" Заместить лицом «{replacement.Nickname}».";
+        if (preview.DifferentPersonTypeWarning) message += " Реквизиты удаляемого лица будут удалены.";
+        var dialog = await Dialogs.ShowExAsync<ConfirmDialog>("Удаление лица",
+            new DialogParameters<ConfirmDialog>
+            {
+                { item => item.Title, "Удаление лица" }, { item => item.Message, message },
+                { item => item.ConfirmText, "Удалить" }, { item => item.CancelText, "Отмена" }
+            }, new DialogOptionsEx { DragMode = MudDialogDragMode.Simple, BackdropClick = false });
+        if ((await dialog.Result).Canceled) return;
+        var result = await _session.ExecuteAsync();
+        if (result.Status == PersonDeleteStatus.Ready)
+            Dialog.Close(DialogResult.Ok(result.ReplacementPersonId ?? 0));
+        else if (!_session.Uncertain) _error = "Удаление не выполнено: права, статус или стороны изменились.";
+    }
+
+    private void Cancel() => Dialog.Cancel();
+
+    private static string PreviewText(PersonDeleteParty? party, bool loading) => loading ? "Загрузка…" :
+        party is null ? "Не выбрано" : party.Nickname;
+
+    /// <inheritdoc />
+    public void Dispose()
+    {
+        _session?.Dispose();
+        _replacementSelect?.Dispose();
+    }
+}
