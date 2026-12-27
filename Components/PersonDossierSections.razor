@@ -865,6 +865,12 @@ else
                 _refreshes.Remove(sectionId);
             pending.Dispose();
         }
+        if (state.RefreshAfterSave is { } queued && !_disposed && version == _version && _states.Contains(state))
+        {
+            state.RefreshAfterSave = null;
+            if (state.Available && state.Data.Definition.ViewName == queued.View && ExternalEditorLink(state.Data.Definition) == queued.Link)
+                await RefreshAsync(sectionId);
+        }
     }
 
     private void CancelRefreshes()
@@ -1004,29 +1010,45 @@ else
     private async Task EditExternalAsync(PersonDossierSection definition, PersonDossierContextRow row)
     {
         var state = _states.SingleOrDefault(item => item.Data.Definition.Id == definition.Id);
-        if (state is not { Available: true }) return;
+        if (_disposed || !_readSucceeded || state is not { Available: true, Loading: false } ||
+            !ReferenceEquals(state.Data.Definition, definition) || !state.Data.Rows.Contains(row) || row.Id <= 0) return;
         var link = ExternalEditorLink(definition);
         if (!link.Available)
         {
             Snackbar.Add(link.Error ?? "Редактор не настроен.", Severity.Error);
             return;
         }
-        var address = QueryHelpers.AddQueryString(link.Address!, "id", row.Id.ToString());
-        address = QueryHelpers.AddQueryString(address, "sectionId", definition.Id.ToString());
-        if (HideOldVersion) address = QueryHelpers.AddQueryString(address, "hideOldVer", "true");
-        address = QueryHelpers.AddQueryString(address, "return", "1");
-        address = QueryHelpers.AddQueryString(address, "returnFormat", "items");
+        var address = PersonDossierLinks.ForExternalEdit(link.Address!, row.Id, definition.Id, HideOldVersion);
+        var owner = PersonId;
+        var version = _version;
         var operation = ++_editorOperationVersion;
-        await OpenAsync(address, (value, token) => operation != _editorOperationVersion
-            ? Task.FromResult(ClaySelectReturnDecision.Stale) : ApplySectionChangeAsync(definition.Id, value, token));
+        await OpenAsync(address, (value, token) => operation != _editorOperationVersion ||
+            owner != PersonId || version != _version || state.Data.Definition.ViewName != definition.ViewName ||
+            ExternalEditorLink(state.Data.Definition) != link
+            ? Task.FromResult(ClaySelectReturnDecision.Stale)
+            : ApplySectionChangeAsync(state, row.Id, value, token));
     }
 
-    private async Task<ClaySelectReturnDecision> ApplySectionChangeAsync(int sectionId, JsonElement value,
-        CancellationToken token)
+    private async Task<ClaySelectReturnDecision> ApplySectionChangeAsync(SectionState state, int expectedId,
+        JsonElement value, CancellationToken token)
     {
-        if (_disposed || token.IsCancellationRequested) return ClaySelectReturnDecision.Stale;
-        if (PersonDialogResult.ParseSelection(value.GetRawText()).Count == 0) return ClaySelectReturnDecision.Rejected;
-        await RefreshAsync(sectionId);
+        if (_disposed || token.IsCancellationRequested || !_readSucceeded || !_states.Contains(state) ||
+            !state.Available || !state.Data.Rows.Any(row => row.Id == expectedId)) return ClaySelectReturnDecision.Stale;
+        var sectionId = state.Data.Definition.Id;
+        if (value.ValueKind != JsonValueKind.Array || value.GetArrayLength() != 1 ||
+            value[0].ValueKind != JsonValueKind.Object) return ClaySelectReturnDecision.Rejected;
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var property in value[0].EnumerateObject())
+            if (!names.Add(property.Name) ||
+                property.Name.Equals("sectionId", StringComparison.OrdinalIgnoreCase) &&
+                (property.Value.ValueKind != JsonValueKind.Number || !property.Value.TryGetInt32(out var id) || id != sectionId))
+                return ClaySelectReturnDecision.Rejected;
+        var choices = PersonDialogResult.ParseSelection(value.GetRawText());
+        if (choices.Count != 1 || choices[0].Id != expectedId) return ClaySelectReturnDecision.Rejected;
+
+        // ACK подтверждает доставку результата записи. Сбой чтения повторяется в досье, без повторного DML.
+        if (state.Loading) state.RefreshAfterSave = (state.Data.Definition.ViewName, ExternalEditorLink(state.Data.Definition));
+        else await RefreshAsync(sectionId);
         return ClaySelectReturnDecision.Accepted;
     }
 
@@ -1605,6 +1627,7 @@ else
         public PersonAccessLevel AccessLevel { get; set; }
         public bool Expanded { get; set; }
         public bool Loading { get; set; }
+        public (string? View, PersonDossierLink Link)? RefreshAfterSave { get; set; }
         public string? Error { get; set; }
         public int RequestVersion { get; set; }
     }

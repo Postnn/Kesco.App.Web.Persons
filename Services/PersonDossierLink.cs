@@ -113,4 +113,20 @@ public static class PersonDossierLinks
         }
         return new(address, null);
     }
+
+    /// <summary>Назначает единственный ключ строки и новый канал items, оставляя предметные параметры ссылки.</summary>
+    internal static string ForExternalEdit(string address, int rowId, int sectionId, bool hideOldVersion)
+    {
+        var uri = new Uri(address, UriKind.Absolute);
+        var query = QueryHelpers.ParseQuery(uri.Query);
+        foreach (var key in new[] { "id", "sectionId", "hideOldVer", "return", "returnFormat", "requestId",
+            "returnOrigin", "returnAck", "mvc", "callbackUrl", "callbackKey", "multiReturn", "control" })
+            query.Remove(key);
+        query["id"] = rowId.ToString(CultureInfo.InvariantCulture);
+        query["sectionId"] = sectionId.ToString(CultureInfo.InvariantCulture);
+        if (hideOldVersion) query["hideOldVer"] = "true";
+        query["return"] = "1";
+        query["returnFormat"] = "items";
+        return QueryHelpers.AddQueryString(uri.GetLeftPart(UriPartial.Path) + uri.Fragment, query);
+    }
 }

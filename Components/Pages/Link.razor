@@ -491,6 +491,14 @@
             if (_disposed || version != _version) return;
             if (result.Status == PersonLinkWriteStatus.Deleted)
             {
+                if (_dialog?.Return == PersonReturnMode.Browse)
+                {
+                    _completed = true;
+                    _ready = false;
+                    Navigation.NavigateTo(QueryHelpers.AddQueryString(Navigation.ToAbsoluteUri("Dossier.aspx").AbsoluteUri,
+                        "id", _original.ChildId.ToString()), replace: true);
+                    return;
+                }
                 _savedResult = new(result.LinkId, $"{_parentItem?.Name} / {_childItem?.Name}");
                 await ReturnSavedAsync(_savedResult);
             }
