@@ -40,7 +40,7 @@
                                SaveAsync="WriteFromToolbarAsync" OnSavedClose="CompleteEditorAsync" OnDiscardClose="DiscardEditorAsync"
                                OnReload="ReloadEditorAsync" OnRefreshNotifications="RefreshNotifications" ReadStateAsync="ReadEditorStateAsync">
                 <BeforeRefresh>
-                    @if (_savedValue is not null)
+                    @if (_ready && !_cycle.ReadingSaved && _savedValue is not null)
                     {
                         <ClayToolbarButton Options="_retryDelivery" Disabled="@(_deliveryPending || _busy)" OnClick="CompleteEditorAsync" />
                     }
@@ -103,7 +103,7 @@
             () => _disposed ? Task.CompletedTask : InvokeAsync(StateHasChanged));
     }
 
-    private Task CompleteEditorAsync() => _savedValue is { } saved ? DeliverSavedAsync(saved) : Task.CompletedTask;
+    private Task CompleteEditorAsync() => _ready && !_cycle.ReadingSaved && _savedValue is { } saved ? DeliverSavedAsync(saved) : Task.CompletedTask;
 
     private async Task ReloadEditorAsync()
     {
@@ -338,6 +338,7 @@
 
     private async Task AcceptAsync()
     {
+        if (!_ready || _cycle.ReadingSaved) return;
         if (_savedValue is not null) { await DeliverSavedAsync(_savedValue); return; }
         if (_busy || !_ready || _card is null || !CanWrite || _saveUncertain) return;
         if (!Embedded && _dialog is not null && _dialog.Return != PersonReturnMode.Browse && !_dialog.CanDeliver)
@@ -478,6 +479,7 @@
 
     private async Task DeleteAsync()
     {
+        if (!_ready || _cycle.ReadingSaved) return;
         if (_savedValue is not null) return;
         if (!CanDelete || _busy || _card is null || _saveUncertain) return;
         if (_dialog is not null && _dialog.Return != PersonReturnMode.Browse && !_dialog.CanDeliver)

@@ -949,10 +949,14 @@ else
 
     private async Task EditPropsAsync(PersonDossierSection definition, PersonDossierContextRow row)
     {
-        var link = definition.ViewName == "Props"
-            ? new PersonDossierLink(Navigation.ToAbsoluteUri(PersonType == 1 ? "Requisites.aspx" : "Natural.aspx").AbsoluteUri, null)
-            : PersonDossierLinks.Resolve(definition.EditForm ?? definition.FormUrl,
-                definition.UrlParameters, definition.Id, PersonId, PersonType, Config, new Uri(Navigation.BaseUri));
+        var link = definition.ViewName switch
+        {
+            "Props" => new PersonDossierLink(Navigation.ToAbsoluteUri(PersonType == 1 ? "Requisites.aspx" : "Natural.aspx").AbsoluteUri, null),
+            "Contacts" => new PersonDossierLink(QueryHelpers.AddQueryString(
+                Navigation.ToAbsoluteUri("Contact.aspx").AbsoluteUri, "idclient", PersonId.ToString()), null),
+            _ => PersonDossierLinks.Resolve(definition.EditForm ?? definition.FormUrl,
+                definition.UrlParameters, definition.Id, PersonId, PersonType, Config, new Uri(Navigation.BaseUri))
+        };
         if (!link.Available)
         {
             Snackbar.Add(link.Error ?? "Редактор не настроен.", Severity.Error);

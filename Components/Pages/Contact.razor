@@ -38,7 +38,7 @@
                 {
                     <ClayToolbarButton Options="_retryRead" Disabled="_busy" OnClick="RetryReadAsync" />
                 }
-                @if (_savedValue is not null)
+                @if (_ready && !_cycle.ReadingSaved && _savedValue is not null)
                 {
                     <ClayToolbarButton Options="_retryDelivery" Disabled="@(_deliveryPending || _busy)" OnClick="CompleteEditorAsync" />
                 }
@@ -125,7 +125,7 @@
             () => _disposed ? Task.CompletedTask : InvokeAsync(StateHasChanged));
     }
 
-    private Task CompleteEditorAsync() => _savedValue is { } saved ? ReturnAsync(saved) : Task.CompletedTask;
+    private Task CompleteEditorAsync() => _ready && !_cycle.ReadingSaved && _savedValue is { } saved ? ReturnAsync(saved) : Task.CompletedTask;
 
     private async Task ReloadEditorAsync()
     {
@@ -253,9 +253,9 @@
     [Inject(Key = "DS_user")] private DbManager Users { get; set; } = null!;
     [Inject(Key = "country")] private PersonFilterLookupDataSource CountryData { get; set; } = null!;
     private bool CanWrite => _model is not null && CurrentUser is not null &&
-        (_model.Id > 0 ? PersonAccessPolicy.CanEditContact((PersonAccessLevel)_model.AccessLevel, true,
+        (_model.Id > 0 ? PersonAccessPolicy.CanEditContact((PersonAccessLevel)_model.AccessLevel, _model.SectionGranted,
             _model.ChangedBy, CurrentUser.Id) : _model.AccessLevel >= 2);
-    private bool CanDelete => _model?.AccessLevel >= 2;
+    private bool CanDelete => _ready && _model is { AccessLevel: >= 2, SectionGranted: true };
 
     /// <inheritdoc />
     protected override void OnParametersSet()
@@ -354,7 +354,9 @@
                     }
                 }
             }
-            keepDraft &= model.AccessLevel > 0 && model.OwnerPersonId == _model?.OwnerPersonId;
+            keepDraft &= _model is not null && model.OwnerPersonId == _model.OwnerPersonId &&
+                model.AccessLevel == _model.AccessLevel && model.SectionGranted == _model.SectionGranted &&
+                model.ChangedBy == _model.ChangedBy && model.AccessLevel > 0;
             var text = await PersonContactData.ComputeTextAsync(Persons, PersonContactRules.ForSave(model with { }), 0, _lifetime.Token);
             if (version != _operationVersion) return;
             if (model.ContactTypeId < 40 || model.ContactTypeId == 54) model.ContactText = text;
@@ -592,6 +594,7 @@
 
     private async Task SaveAsync()
     {
+        if (!_ready || _cycle.ReadingSaved) return;
         if (_savedValue is not null) { await ReturnAsync(_savedValue); return; }
         if (_dialog is not null && _dialog.Return != PersonReturnMode.Browse && !_dialog.CanDeliver)
         {
@@ -647,6 +650,7 @@
 
     private async Task DeleteAsync()
     {
+        if (!_ready || _cycle.ReadingSaved) return;
         if (_savedValue is not null) return;
         if (_model is null || _model.Id <= 0 || _busy || !CanDelete || _saveUncertain) return;
         if (_dialog is not null && _dialog.Return != PersonReturnMode.Browse && !_dialog.CanDeliver)
