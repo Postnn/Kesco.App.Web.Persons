@@ -116,7 +116,7 @@
     }
     private bool EditorChanged => _ready && (_cycle.Changed(EditorFingerprint));
     private Task<ClayEditorState?> ReadEditorStateAsync() =>
-        _cycle.StateAsync(_disposed || _busy || _deliveryPending, EditorChanged || _saveUncertain, _operationVersion);
+        _cycle.StateAsync(_disposed || _busy || _deliveryPending, !_cycle.ReadingSaved && EditorChanged || _saveUncertain, _operationVersion);
 
     private Task<bool> WriteFromToolbarAsync()
     {
@@ -130,6 +130,7 @@
     private async Task ReloadEditorAsync()
     {
         if (_busy || _deliveryPending || _disposed || _saveUncertain) return;
+        _cycle.ReadingSaved = _savedValue is not null;
         if (_savedValue is not null && _request?.ContactId == 0 && _model is { Id: > 0 })
         {
             var url = Navigation.GetUriWithQueryParameter("id", _model.Id);
@@ -142,9 +143,11 @@
             }
             return;
         }
-        _sourceAddress = null;
-        OnParametersSet();
-        await InvokeAsync(StateHasChanged);
+        _areaVersion++;
+        _previewVersion++;
+        _previewDelay?.Cancel();
+        _operationVersion++;
+        await LoadAsync();
     }
 
     private void RefreshNotifications()
@@ -311,50 +314,64 @@
         if (_request is null) return;
         var version = _operationVersion;
         _busy = true;
+        _error = null;
+        // До полной загрузки снимка черновик остаётся у прежнего владельца.
+        var keepDraft = false;
+        var showEditor = false;
         try
         {
             var login = (await Auth.GetAuthenticationStateAsync()).User.Identity?.Name;
             var currentUser = await Employee.GetCurrentWithRolesAsync(Users, login, _lifetime.Token);
             if (version != _operationVersion) return;
             if (currentUser is null) { _error = "Не удалось подтвердить текущего сотрудника."; return; }
+            keepDraft = _ready && currentUser.Id == CurrentUser?.Id;
             var types = await PersonContactData.ReadTypesAsync(Persons, _request.TypeIds, _request.CategoryIds, _lifetime.Token);
             if (version != _operationVersion) return;
-            CurrentUser = currentUser;
-            _types = types;
             var model = await PersonContactData.ReadAsync(Persons, _request.ContactId, _request.PersonId, _lifetime.Token);
             if (version != _operationVersion) return;
             if (model is null) { _error = "Контакт или владелец не найден либо недоступен."; return; }
-            _model = model;
-            if (_model.Id == 0)
+            var direction = "";
+            keepDraft &= model.Id == 0 || model.AccessLevel > 0;
+            if (model.Id == 0)
             {
                 if (_request.PersonId <= 0) { _error = "Не указан владелец нового контакта."; return; }
                 var access = await PersonAccessData.ReadSnapshotAsync(Persons, _request.PersonId, _lifetime.Token);
                 if (version != _operationVersion) return;
                 if (access is null) { _error = "Владелец контакта недоступен."; return; }
-                _model.AccessLevel = (int)access.Level;
-                _model.OwnerPersonType = access.PersonType;
-                if (_types.Count == 1) _model.ContactTypeId = _types[0].Id;
+                model.AccessLevel = (int)access.Level;
+                model.OwnerPersonType = access.PersonType;
+                if (types.Count == 1) model.ContactTypeId = types[0].Id;
                 if (!string.IsNullOrWhiteSpace(_request.InitialText))
                 {
-                    _model.ContactText = _model.OtherContact = _model.PhoneNumber = _request.InitialText;
-                    if (_model.ContactTypeId is >= 20 and < 40)
+                    model.ContactText = model.OtherContact = model.PhoneNumber = _request.InitialText;
+                    if (model.ContactTypeId is >= 20 and < 40)
                     {
                         var normalized = await PersonPhoneData.NormalizeAsync(Users, new("", "", _request.InitialText), _lifetime.Token);
                         if (version != _operationVersion) return;
-                        _model.CountryPhoneCode = normalized.CountryCode; _model.CityPhoneCode = normalized.CityCode;
-                        _model.PhoneNumber = normalized.Number;
-                        _direction = normalized.Direction;
+                        model.CountryPhoneCode = normalized.CountryCode; model.CityPhoneCode = normalized.CityCode;
+                        model.PhoneNumber = normalized.Number;
+                        direction = normalized.Direction;
                     }
                 }
             }
+            keepDraft &= model.AccessLevel > 0 && model.OwnerPersonId == _model?.OwnerPersonId;
+            var text = await PersonContactData.ComputeTextAsync(Persons, PersonContactRules.ForSave(model with { }), 0, _lifetime.Token);
+            if (version != _operationVersion) return;
+            if (model.ContactTypeId < 40 || model.ContactTypeId == 54) model.ContactText = text;
+            _direction = direction;
+            CurrentUser = currentUser;
+            _types = types;
+            _model = model;
+            _areaPending = false;
+            _linkSource?.Dispose();
             _linkSource = new(Persons.CreateIndependent(), new()
             {
                 ParentId = _model.OwnerPersonType == 1 ? _model.OwnerPersonId : null,
                 ChildId = _model.OwnerPersonType == 2 ? _model.OwnerPersonId : null,
                 TypeIds = [1]
             });
-            _ready = true;
-            await PreviewAsync();
+            _savedValue = null;
+            showEditor = true;
             if (version == _operationVersion)
             {
                 _cycle.Loaded(EditorFingerprint);
@@ -363,8 +380,19 @@
             }
         }
         catch (Exception) when (_disposed || version != _operationVersion) { }
-        catch (SqlException) { _error = "Не удалось загрузить контакт. Подробности ошибки приведены выше."; }
-        finally { if (version == _operationVersion) _busy = false; }
+        catch (SqlException error)
+        {
+            showEditor = keepDraft && PersonEditorCycle.IsTemporary(error);
+            _error = "Не удалось загрузить контакт. Подробности ошибки приведены выше.";
+        }
+        finally
+        {
+            if (version == _operationVersion)
+            {
+                _ready = showEditor;
+                _busy = false;
+            }
+        }
     }
 
     private string _direction = "";

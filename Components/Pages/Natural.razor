@@ -152,11 +152,14 @@
                         </ClayField>
                         <ClayField Options="_responsibleField">
                             <div>
-                                <ClayButton Icon="@Icons.Material.Filled.Edit" Text="Выбрать ответственных" Disabled="_opening || !SupportsWrite" OnClick="OpenResponsibleAsync" />
+                                @if (CanAssign)
+                                {
+                                    <ClayButton Icon="@Icons.Material.Filled.Edit" Text="Выбрать ответственных" Disabled="_opening || !SupportsWrite" OnClick="OpenResponsibleAsync" />
+                                }
                                 @foreach (var id in _responsibleIds)
                                 {
                                     <div>
-                                        <ClayButton Icon="@Icons.Material.Filled.Remove" Text="Удалить ответственного" OnClick="@(() => RemoveResponsible(id))" />
+                                        @if (CanAssign) { <ClayButton Icon="@Icons.Material.Filled.Remove" Text="Удалить ответственного" OnClick="@(() => RemoveResponsible(id))" /> }
                                         <span>@ResponsibleName(id)</span>
                                     </div>
                                 }
@@ -177,7 +180,7 @@
         ShowPersonData && _birthdayDate?.HasErrors == true;
     private bool EditorChanged => _ready && (_cycle.Changed(EditorFingerprint) || InvalidDate);
     private Task<ClayEditorState?> ReadEditorStateAsync() =>
-        _cycle.StateAsync(_disposed || _busy || _deliveryPending, EditorChanged || _saveUncertain, _version);
+        _cycle.StateAsync(_disposed || _busy || _deliveryPending, !_cycle.ReadingSaved && EditorChanged || _saveUncertain, _version);
 
     private Task<bool> WriteFromToolbarAsync()
     {
@@ -191,6 +194,7 @@
     private async Task ReloadEditorAsync()
     {
         if (_busy || _deliveryPending || _disposed || _saveUncertain) return;
+        _cycle.ReadingSaved = _savedResult is not null;
         if (_savedResult is { } result && Creating)
         {
             var url = Navigation.GetUriWithQueryParameters(new Dictionary<string, object?>
@@ -211,8 +215,6 @@
             _error = "Версия сохранена. Код версии не возвращён. Откройте её из досье.";
             return;
         }
-        _savedResult = null;
-        _submissionLabel = "";
         _selectionVersion++;
         Types.CancelChoice();
         await LoadAsync();
@@ -392,23 +394,26 @@
         _selectionVersion++;
         _opening = false;
         Types.CancelChoice();
-        _translit = new NaturalTranslitSession();
         _pending?.Cancel();
         var pending = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
         _pending = pending;
         var version = ++_version;
         _busy = true;
-        _ready = false;
         _error = null;
+        // До полной загрузки снимка черновик остаётся у прежнего владельца.
+        var keepDraft = false;
+        var showEditor = false;
         try
         {
             var login = (await Auth.GetAuthenticationStateAsync()).User.Identity?.Name;
-            CurrentUser = await Employee.GetCurrentWithRolesAsync(Users, login, pending.Token);
-            if (CurrentUser is not { Id: > 0 })
+            var current = await Employee.GetCurrentWithRolesAsync(Users, login, pending.Token);
+            if (version != _version) return;
+            if (current is not { Id: > 0 })
             {
                 _error = "Не удалось подтвердить текущего сотрудника.";
                 return;
             }
+            keepDraft = _ready && current.Id == CurrentUser?.Id;
             var loaded = await NaturalPersonData.ReadAsync(Persons, _request.CardId, _request.PersonId,
                 _request.EditCard, pending.Token);
             if (version != _version) return;
@@ -417,6 +422,29 @@
                 _error = "Лицо или карточка не найдены, недоступны либо конфликтуют с параметрами.";
                 return;
             }
+            keepDraft &= loaded.Card.КодЛица == 0 || loaded.AccessLevel >= (int)PersonAccessLevel.ResponsibleForPerson;
+            var creating = loaded.Card.WhatDo == SaveAction.СоздатьЛицо;
+            var ids = loaded.ResponsibleIds.ToArray();
+            if (creating && ids.Length == 0) ids = [current.Id];
+            Dictionary<int, string> names = creating && ids.SequenceEqual([current.Id])
+                ? new() { [current.Id] = current.Name } : [];
+            if (ids.Length > 0 && names.Count == 0)
+                names = (await EmployeeSearchData.ReadNamesAsync(Users, ids, pending.Token))
+                    .ToDictionary(item => item.Id, item => item.Name);
+            if (version != _version) return;
+            var forms = (await IncorporationFormData.GetAllAsync(pending.Token)).ToArray();
+            if (version != _version) return;
+            PersonLookup? employer = null;
+            if (creating && _request.EmployerId is > 0)
+            {
+                using var source = new PersonSimpleSelectDataSource(Persons.CreateIndependent(), new PersonSimpleSearchFilter { PersonTypes = [1] });
+                employer = await source.GetByIdAsync(_request.EmployerId, pending.Token);
+                if (version != _version) return;
+                if (employer is null) { _error = "Работодатель не найден или имеет недопустимый тип."; return; }
+            }
+            CurrentUser = current;
+            _translit = new NaturalTranslitSession();
+            _submissionLabel = "";
             _loadedData = loaded;
             _card = loaded.Card;
             _baseline = NaturalPersonRules.Clone(loaded.Card);
@@ -424,52 +452,31 @@
             _request.ApplyText(_card);
             _request.ApplyPeriod(_card);
             _employerId = _request.EmployerId;
-            _responsibleIds = loaded.ResponsibleIds.ToArray();
-            if (Creating && _responsibleIds.Length == 0) _responsibleIds = [CurrentUser.Id];
-            _responsibleNames = Creating && _responsibleIds.SequenceEqual([CurrentUser.Id])
-                ? new() { [CurrentUser.Id] = CurrentUser.Name } : [];
-            if (_responsibleIds.Length > 0 && _responsibleNames.Count == 0)
-            {
-                var names = (await EmployeeSearchData.ReadNamesAsync(Users, _responsibleIds, pending.Token))
-                    .ToDictionary(item => item.Id, item => item.Name);
-                if (version != _version) return;
-                _responsibleNames = names;
-            }
-            if (version != _version) return;
+            _employerItem = employer;
+            _employerSource?.Dispose();
+            _employerSource = creating ? new(Persons.CreateIndependent(), new PersonSimpleSearchFilter { PersonTypes = [1] }) : null;
+            _responsibleIds = ids;
+            _responsibleNames = names;
             Types.Initialize(loaded.TypeIds);
-            var forms = (await IncorporationFormData.GetAllAsync(pending.Token)).ToArray();
-            if (version != _version) return;
             _forms = forms;
-            if (Creating)
-            {
-                _employerSource = new(Persons.CreateIndependent(), new PersonSimpleSearchFilter { PersonTypes = [1] });
-                if (_employerId is > 0)
-                {
-                    var employer = await _employerSource.GetByIdAsync(_employerId, pending.Token);
-                    if (version != _version) return;
-                    _employerItem = employer;
-                    if (_employerItem is null)
-                    {
-                        _error = "Работодатель не найден или имеет недопустимый тип.";
-                        return;
-                    }
-                }
-            }
             _loaded = true;
-            _ready = true;
+            _savedResult = null;
+            showEditor = true;
             _cycle.Loaded(EditorFingerprint);
             if (!SupportsWrite) _error = "Недостаточно прав для изменения физического лица.";
             _focusVersion++;
         }
         catch (OperationCanceledException) when (version != _version || _lifetime.IsCancellationRequested) { }
-        catch (SqlException)
+        catch (SqlException error)
         {
+            showEditor = keepDraft && PersonEditorCycle.IsTemporary(error);
             if (version == _version) _error = "Не удалось загрузить физическое лицо. Подробности ошибки приведены выше.";
         }
         finally
         {
             if (version == _version)
             {
+                _ready = showEditor;
                 _busy = false;
                 if (!_disposed) await InvokeAsync(StateHasChanged);
             }
@@ -903,7 +910,7 @@
 
     private async Task OpenResponsibleAsync()
     {
-        if (_opening || _disposed || _busy || _savedResult is not null) return;
+        if (!CanAssign || !_ready || _opening || _disposed || _busy || _savedResult is not null) return;
         var address = Config["URI_user_search"];
         if (string.IsNullOrWhiteSpace(address)) { _error = "Не настроен адрес поиска сотрудников."; return; }
         _opening = true;
@@ -913,12 +920,12 @@
             address = QueryHelpers.AddQueryString(address, "selectedid", string.Join(',', _responsibleIds));
             address = QueryHelpers.AddQueryString(address, "returnFormat", "items");
             await AdvancedSearch.OpenRecoverableAsync(address, true, Guid.NewGuid().ToString("N"),
-                token => Task.FromResult(!_disposed && version == _selectionVersion), (_, _) => Task.CompletedTask,
+                token => Task.FromResult(CanAssign && !_disposed && version == _selectionVersion), (_, _) => Task.CompletedTask,
                 (value, token) =>
                 {
-                    if (value.ValueKind != JsonValueKind.Array || version != _selectionVersion) return Task.FromResult(ClaySelectReturnDecision.Stale);
+                    if (!CanAssign || value.ValueKind != JsonValueKind.Array || version != _selectionVersion) return Task.FromResult(ClaySelectReturnDecision.Stale);
                     var choices = PersonDialogResult.ParseSelection(value.GetRawText());
-                    if (value.GetArrayLength() > 0 && choices.Count == 0) return Task.FromResult(ClaySelectReturnDecision.Rejected);
+                    if (choices.Count != value.GetArrayLength()) return Task.FromResult(ClaySelectReturnDecision.Rejected);
                     foreach (var choice in choices) if (choice.Label.Length > 0) _responsibleNames[choice.Id] = choice.Label;
                     _responsibleIds = choices.Select(choice => choice.Id).ToArray();
                     return Task.FromResult(ClaySelectReturnDecision.Accepted);
@@ -927,7 +934,13 @@
         finally { if (version == _selectionVersion) _opening = false; }
     }
 
-    private void RemoveResponsible(int id) => _responsibleIds = _responsibleIds.Where(item => item != id).ToArray();
+    private bool CanAssign => Creating && PersonAccessPolicy.CanAssignOnCreate(CurrentUser);
+
+    private void RemoveResponsible(int id)
+    {
+        if (CanAssign && !_busy && _ready && !_disposed && _savedResult is null)
+            _responsibleIds = _responsibleIds.Where(item => item != id).ToArray();
+    }
     private string ResponsibleName(int id) => _responsibleNames.GetValueOrDefault(id) ?? $"#{id}";
 
     private async Task<ClayEditorCancelChoice> CancelChoiceAsync(bool allowReset)

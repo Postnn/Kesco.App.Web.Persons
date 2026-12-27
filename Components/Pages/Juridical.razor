@@ -91,10 +91,13 @@
                     </ClayField>
                     <ClayField Options="_responsibleField">
                         <div>
-                            <ClayButton Icon="@Icons.Material.Filled.Edit" Text="Выбрать ответственных" OnClick="OpenResponsibleAsync" />
+                            @if (CanAssign)
+                            {
+                                <ClayButton Icon="@Icons.Material.Filled.Edit" Text="Выбрать ответственных" OnClick="OpenResponsibleAsync" />
+                            }
                             @foreach (var id in _responsibleIds)
                             {
-                                <div><ClayButton Icon="@Icons.Material.Filled.Remove" Text="Удалить ответственного" OnClick="@(() => RemoveResponsible(id))" /><span>@ResponsibleName(id)</span></div>
+                                <div>@if (CanAssign) { <ClayButton Icon="@Icons.Material.Filled.Remove" Text="Удалить ответственного" OnClick="@(() => RemoveResponsible(id))" /> }<span>@ResponsibleName(id)</span></div>
                             }
                         </div>
                     </ClayField>
@@ -116,7 +119,7 @@
     }
     private bool EditorChanged => _ready && (_cycle.Changed(EditorFingerprint + _nestedDraft) || _nestedDraft is not null);
     private Task<ClayEditorState?> ReadEditorStateAsync() =>
-        _cycle.StateAsync(_disposed || _busy || _deliveryPending, EditorChanged || _saveUncertain, _operationVersion);
+        _cycle.StateAsync(_disposed || _busy || _deliveryPending, !_cycle.ReadingSaved && EditorChanged || _saveUncertain, _operationVersion);
 
     private Task<bool> WriteFromToolbarAsync()
     {
@@ -130,6 +133,7 @@
     private async Task ReloadEditorAsync()
     {
         if (_busy || _deliveryPending || _disposed || _saveUncertain) return;
+        _cycle.ReadingSaved = _savedResult is not null;
         if (_savedResult is { } result && Creating)
         {
             var url = Navigation.GetUriWithQueryParameter("personID", result.Id);
@@ -142,9 +146,10 @@
             }
             return;
         }
-        _sourceAddress = null;
-        OnParametersSet();
-        await InvokeAsync(StateHasChanged);
+        _selectionVersion++;
+        Types.CancelChoice();
+        _operationVersion++;
+        await LoadAsync();
     }
 
     private void RefreshNotifications()
@@ -286,35 +291,56 @@
     {
         if (_request is null) return;
         var version = _operationVersion;
+        _busy = true;
         _error = null;
+        // До полной загрузки снимка черновик остаётся у прежнего владельца.
+        var keepDraft = false;
+        var showEditor = false;
         try
         {
             var login = (await Auth.GetAuthenticationStateAsync()).User.Identity?.Name;
             var current = await Employee.GetCurrentWithRolesAsync(Users, login, _lifetime.Token);
             if (version != _operationVersion) return;
-            CurrentUser = current;
-            if (CurrentUser is not { Id: > 0 }) { _error = "Не удалось подтвердить текущего сотрудника."; return; }
+            if (current is not { Id: > 0 }) { _error = "Не удалось подтвердить текущего сотрудника."; return; }
+            keepDraft = _ready && current.Id == CurrentUser?.Id;
             var loaded = await JuridicalPersonData.ReadAsync(Persons, 0, _request.PersonId, false,
                 cancellationToken: _lifetime.Token);
             if (version != _operationVersion) return;
+            if (loaded is null) { _error = "Юридическое лицо не найдено или недоступно."; return; }
+            keepDraft &= loaded.Creating || loaded.AccessLevel >= (int)PersonAccessLevel.ResponsibleForPerson;
+            var forms = (await FormData.GetAllAsync(_lifetime.Token)).ToArray();
+            if (version != _operationVersion) return;
+            CurrentUser = current;
+            _bank = new();
+            _returnFocus = false;
+            _nestedDraft = null;
             _loaded = loaded;
-            if (_loaded is null) { _error = "Юридическое лицо не найдено или недоступно."; return; }
-            _card = _loaded.Card;
+            _card = loaded.Card;
             if (Creating && !string.IsNullOrWhiteSpace(_request.Text)) _card.Кличка = _request.Text;
             _bankMode = JuridicalBankSession.IsBank(_card);
             _responsibleIds = Creating ? [CurrentUser.Id] : _loaded.ResponsibleIds.ToArray();
             _responsibleNames = Creating ? new() { [CurrentUser.Id] = CurrentUser.Name } : [];
             Types.Initialize(Creating ? [] : _loaded.TypeIds);
-            var forms = (await FormData.GetAllAsync(_lifetime.Token)).ToArray();
-            if (version != _operationVersion) return;
             _forms = forms;
             _requisitesVersion++;
-            _ready = true;
+            _savedResult = null;
+            showEditor = true;
             _cycle.Loaded(EditorFingerprint);
         }
         catch (Exception) when (_disposed || version != _operationVersion) { }
-        catch (SqlException) { _error = "Не удалось загрузить юридическое лицо. Подробности ошибки приведены выше."; }
-        finally { if (version == _operationVersion) _busy = false; }
+        catch (SqlException error)
+        {
+            showEditor = keepDraft && PersonEditorCycle.IsTemporary(error);
+            _error = "Не удалось загрузить юридическое лицо. Подробности ошибки приведены выше.";
+        }
+        finally
+        {
+            if (version == _operationVersion)
+            {
+                _ready = showEditor;
+                _busy = false;
+            }
+        }
     }
 
     private async Task SaveAsync()
@@ -513,12 +539,12 @@
 
     private async Task OpenAssignmentsAsync(bool types)
     {
-        if (_disposed || _busy || !Creating || !_ready) return;
+        if (!types && !CanAssign || _disposed || _busy || !Creating || !_ready) return;
         var address = Config[types ? "URI_theme_search" : "URI_user_search"];
         if (string.IsNullOrWhiteSpace(address)) { _error = "Не настроен адрес поиска."; return; }
         Types.CancelChoice();
         var version = ++_selectionVersion;
-        bool Current() => !_disposed && version == _selectionVersion && !_busy && Creating && _ready;
+        bool Current() => (types || CanAssign) && !_disposed && version == _selectionVersion && !_busy && Creating && _ready;
         var ids = types ? Types.Current.Select(x => x.ThemeId).Distinct() : _responsibleIds;
         address = QueryHelpers.AddQueryString(address, "selectedid", string.Join(',', ids));
         await AdvancedSearch.OpenRecoverableAsync(QueryHelpers.AddQueryString(address, "returnFormat", "items"), true,
@@ -543,7 +569,13 @@
             }, _lifetime.Token);
     }
 
-    private void RemoveResponsible(int id) => _responsibleIds = _responsibleIds.Where(item => item != id).ToArray();
+    private bool CanAssign => Creating && PersonAccessPolicy.CanAssignOnCreate(CurrentUser);
+
+    private void RemoveResponsible(int id)
+    {
+        if (CanAssign && !_busy && _ready && !_disposed && _savedResult is null)
+            _responsibleIds = _responsibleIds.Where(item => item != id).ToArray();
+    }
     private string ResponsibleName(int id) => _responsibleNames.GetValueOrDefault(id) ?? $"#{id}";
     private async Task<string?> PrincipalAsync() => (await Auth.GetAuthenticationStateAsync()).User.Identity?.Name;
     private IReadOnlyList<string?> EditorFields(JuridicalCardForSave card, int[]? typeIds = null, int[]? responsibleIds = null) =>

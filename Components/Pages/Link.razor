@@ -87,7 +87,7 @@
     private string EditorFingerprint => System.Text.Json.JsonSerializer.Serialize(CurrentSnapshot());
     private bool EditorChanged => _ready && (_cycle.Changed(EditorFingerprint) || InvalidDate);
     private Task<ClayEditorState?> ReadEditorStateAsync() =>
-        _cycle.StateAsync(_disposed || _busy || _deliveryPending, EditorChanged || _saveUncertain, _version);
+        _cycle.StateAsync(_disposed || _busy || _deliveryPending, !_cycle.ReadingSaved && EditorChanged || _saveUncertain, _version);
 
     private Task<bool> WriteFromToolbarAsync()
     {
@@ -101,6 +101,7 @@
     private async Task ReloadEditorAsync()
     {
         if (_busy || _deliveryPending || _disposed || _saveUncertain) return;
+        _cycle.ReadingSaved = _savedResult is not null;
         if (_savedResult is { } result && _request?.Id == 0)
         {
             var url = Navigation.GetUriWithQueryParameters(new Dictionary<string, object?>
@@ -116,7 +117,6 @@
             }
             return;
         }
-        _savedResult = null;
         if (_request?.Id == 0 && _baseline is not null)
         {
             ApplySnapshot(_baseline);
@@ -261,17 +261,21 @@
         _pending = pending;
         var version = ++_version;
         _busy = true;
-        _ready = false;
         _error = null;
+        // До полной загрузки снимка черновик остаётся у прежнего владельца.
+        var keepDraft = false;
+        var showEditor = false;
         try
         {
             var login = (await Auth.GetAuthenticationStateAsync()).User.Identity?.Name;
-            CurrentUser = await Employee.GetCurrentWithRolesAsync(Users, login, pending.Token);
-            if (CurrentUser is not { Id: > 0 })
+            var current = await Employee.GetCurrentWithRolesAsync(Users, login, pending.Token);
+            if (version != _version) return;
+            if (current is not { Id: > 0 })
             {
                 _error = "Не удалось подтвердить текущего сотрудника.";
                 return;
             }
+            keepDraft = _ready && current.Id == CurrentUser?.Id;
             var loaded = await PersonLinkData.ReadAsync(Persons, _request.Id, _request.ParentId,
                 _request.ChildId, _request.TypeId, pending.Token);
             if (version != _version) return;
@@ -280,23 +284,27 @@
                 _error = "Связь не найдена, недоступна или имеет недопустимую пару.";
                 return;
             }
+            CurrentUser = current;
             _types = loaded.Types;
             _original = loaded.Link.Id > 0 ? loaded.Link : null;
             ApplySnapshot(loaded.Link);
             _loaded = true;
-            _ready = true;
+            _savedResult = null;
+            showEditor = true;
             _cycle.Loaded(EditorFingerprint);
             _focusVersion++;
         }
         catch (OperationCanceledException) when (version != _version || _lifetime.IsCancellationRequested) { }
-        catch (SqlException)
+        catch (SqlException error)
         {
+            showEditor = keepDraft && PersonEditorCycle.IsTemporary(error);
             if (version == _version) _error = "Не удалось загрузить связь. Подробности ошибки приведены выше.";
         }
         finally
         {
             if (version == _version)
             {
+                _ready = showEditor;
                 _busy = false;
                 if (!_disposed) await InvokeAsync(StateHasChanged);
             }

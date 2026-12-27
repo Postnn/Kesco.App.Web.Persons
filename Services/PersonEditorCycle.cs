@@ -14,10 +14,16 @@ internal sealed class PersonEditorCycle
     private long _generation;
     private object? _write;
 
+    internal bool ReadingSaved { get; set; }
+
     internal bool Saving => _write != null;
+
+    internal static bool IsTemporary(Microsoft.Data.SqlClient.SqlException error) =>
+        error.Number is -2 or 1205 || error.IsTransient;
 
     internal void Loaded(string current)
     {
+        ReadingSaved = false;
         _generation++;
         _write = null;
         _observed = _original = current;

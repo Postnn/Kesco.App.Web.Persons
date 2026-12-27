@@ -94,7 +94,7 @@
     }
     private bool EditorChanged => _ready && (_cycle.Changed(EditorFingerprint) || _fromDate?.HasErrors == true || _toDate?.HasErrors == true);
     private Task<ClayEditorState?> ReadEditorStateAsync() =>
-        _cycle.StateAsync(_disposed || _busy || _deliveryPending, EditorChanged || _saveUncertain, _operationVersion);
+        _cycle.StateAsync(_disposed || _busy || _deliveryPending, !_cycle.ReadingSaved && EditorChanged || _saveUncertain, _operationVersion);
 
     private Task<bool> WriteFromToolbarAsync()
     {
@@ -108,14 +108,14 @@
     private async Task ReloadEditorAsync()
     {
         if (_busy || _deliveryPending || _disposed || _saveUncertain) return;
+        _cycle.ReadingSaved = _savedValue is not null;
         if (_savedValue is not null && _card?.WhatDo == SaveAction.СоздатьКарточку)
         {
             _error = "Реквизиты сохранены. Код версии не возвращён. Откройте её из досье.";
             return;
         }
-        _sourceAddress = null;
-        OnParametersSet();
-        await InvokeAsync(StateHasChanged);
+        _operationVersion++;
+        await LoadAsync();
     }
 
     private void RefreshNotifications()
@@ -172,6 +172,7 @@
     internal Task FocusNameAsync() => _nameBox?.FocusAsync() ?? Task.CompletedTask;
     private JuridicalRequisitesRequest? _request;
     private PersonDialogEntry? _dialog;
+    private string? _readerLogin;
     private JuridicalPersonReadResult? _loaded;
     private IReadOnlyList<PersonFilterLookup> _forms = [];
     private string _shortPrefix = "";
@@ -290,12 +291,22 @@
         var version = _operationVersion;
         _busy = true;
         _error = null;
+        // До полной загрузки снимка черновик остаётся у прежнего владельца.
+        var keepDraft = false;
+        var showEditor = false;
         try
         {
+            var login = (await Auth.GetAuthenticationStateAsync()).User.Identity?.Name;
+            if (version != _operationVersion) return;
+            keepDraft = _ready && !string.IsNullOrWhiteSpace(login) && login == _readerLogin;
             var loaded = await JuridicalPersonData.ReadAsync(Persons, _request.CardId, _request.PersonId,
                 true, _request.AreaId, _lifetime.Token);
             if (version != _operationVersion) return;
             if (loaded is null) { _error = "Лицо или версия не найдены либо принадлежат другому владельцу."; return; }
+            keepDraft &= loaded.Creating || loaded.AccessLevel >= (int)PersonAccessLevel.ResponsibleForPerson;
+            var forms = (await FormData.GetAllAsync(_lifetime.Token)).ToArray();
+            if (version != _operationVersion) return;
+            _readerLogin = login;
             _loaded = loaded;
             _card = loaded.Card;
             if (_card.WhatDo == SaveAction.СоздатьКарточку)
@@ -303,16 +314,26 @@
                 _card.От = _request.From;
                 _card.До = _request.To;
             }
-            var forms = (await FormData.GetAllAsync(_lifetime.Token)).ToArray();
-            if (version != _operationVersion) return;
             _forms = forms;
             InitializePrefixes();
-            _ready = true;
+            _savedValue = null;
+            showEditor = true;
             _cycle.Loaded(EditorFingerprint);
         }
         catch (Exception) when (_disposed || version != _operationVersion) { }
-        catch (SqlException) { _error = "Не удалось загрузить реквизиты. Подробности ошибки приведены выше."; }
-        finally { if (version == _operationVersion) _busy = false; }
+        catch (SqlException error)
+        {
+            showEditor = keepDraft && PersonEditorCycle.IsTemporary(error);
+            _error = "Не удалось загрузить реквизиты. Подробности ошибки приведены выше.";
+        }
+        finally
+        {
+            if (version == _operationVersion)
+            {
+                _ready = showEditor;
+                _busy = false;
+            }
+        }
     }
 
     private async Task AcceptAsync()
