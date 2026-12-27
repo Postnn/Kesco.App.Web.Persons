@@ -104,7 +104,8 @@ else
                                             OnClick="@(() => OpenResponsiblesAsync(definition))" />
                             }
                             <ClayButton Icon="@Icons.Material.Filled.Refresh" Text="Обновить раздел"
-                                        Disabled="state.Loading" OnClick="@(() => RefreshAsync(definition.Id))" />
+                                        Disabled="@(state.Loading || _savingActual && definition.ViewName == "Contacts")"
+                                        OnClick="@(() => RefreshSectionAsync(definition))" />
                         </span>
                     </div>
                 </Header>
@@ -870,6 +871,12 @@ else
         }
     }
 
+    private async Task RefreshSectionAsync(PersonDossierSection definition)
+    {
+        if (_savingActual && definition.ViewName == "Contacts") return;
+        await RefreshAsync(definition.Id);
+    }
+
     private async Task RefreshAsync(int sectionId)
     {
         var state = _states.SingleOrDefault(item => item.Data.Definition.Id == sectionId);
@@ -1202,9 +1209,12 @@ else
         var version = _version;
         var id = PersonId;
         var employee = CurrentUser.Id;
-        bool Current() => !_disposed && id == PersonId && version == _version && employee == CurrentUser.Id &&
-            CanReadCurrent(definition.Id) && definition.ViewName == "Contacts" &&
+        bool SameOwner() => !_disposed && id == PersonId && version == _version && employee == CurrentUser.Id;
+        bool Available() => SameOwner() && CanReadCurrent(definition.Id) && definition.ViewName == "Contacts";
+        bool Current() => Available() &&
             _states.Any(x => !x.Loading && x.Error is null && x.Data.Rows.Count > 0 && ReferenceEquals(x.Data.Definition, definition));
+        bool Refreshed() => SameOwner() && CanReadCurrent(definition.Id) &&
+            _states.Any(x => !x.Loading && x.Error is null && x.Data.Definition.Id == definition.Id);
         if (_savingActual || !Current()) return;
         _savingActual = true;
         try
@@ -1218,15 +1228,16 @@ else
                 new DialogOptionsEx { DragMode = MudDialogDragMode.Simple, BackdropClick = false });
             if (await dialog.Result is not { Canceled: false, Data: true } || !Current()) return;
             if (!await RefreshCurrentUserAsync() || !Current()) return;
-            if (await ContactActualData.ConfirmAsync(Persons, id, employee, _lifetime.Token) && Current())
-            {
-                await RefreshAsync(definition.Id);
-                if (!_disposed && version == _version && id == PersonId) Snackbar.Add("Актуальность контактов подтверждена.", Severity.Success);
-            }
+            var confirmed = await ContactActualData.ConfirmAsync(Persons, id, employee, _lifetime.Token);
+            if (!Available()) return;
+            await RefreshAsync(definition.Id);
+            if (Refreshed())
+                Snackbar.Add(confirmed ? "Актуальность контактов подтверждена." :
+                    "Актуальность контактов не подтверждена. Раздел обновлён.", confirmed ? Severity.Success : Severity.Warning);
         }
         catch (SqlException)
         {
-            if (!_disposed && version == _version && id == PersonId) Snackbar.Add("Не удалось подтвердить актуальность контактов.", Severity.Error);
+            if (Available()) Snackbar.Add("Не удалось подтвердить актуальность контактов.", Severity.Error);
         }
         finally
         {
