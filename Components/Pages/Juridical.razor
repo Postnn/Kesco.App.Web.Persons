@@ -23,7 +23,7 @@
 @inject PersonSaveOperationSession SaveSession
 
 <PageTitle>@Title</PageTitle>
-<NavigationLock ConfirmExternalNavigation="@(EditorChanged && _savedResult is null)" OnBeforeInternalNavigation="BeforeNavigationAsync" />
+<NavigationLock ConfirmExternalNavigation="@(ProtectedEditorChanged && _savedResult is null)" OnBeforeInternalNavigation="BeforeNavigationAsync" />
 <ClayEntityForm Loading="_busy" LoadingText="Загрузка юридического лица…">
     <Toolbar>
         <ClayEditorToolbar @key="_operationVersion" Modified="EditorChanged" IsNew="@(Creating)"
@@ -118,8 +118,10 @@
         if (!_disposed && draft.Context == _requisitesVersion) _nestedDraft = draft.Snapshot;
     }
     private bool EditorChanged => _ready && (_cycle.Changed(EditorFingerprint + _nestedDraft) || _nestedDraft is not null);
+    private bool ProtectedEditorChanged => _card is not null && (_ready || _draftRecovery) &&
+        (_cycle.Changed(EditorFingerprint + _nestedDraft) || _nestedDraft is not null);
     private Task<ClayEditorState?> ReadEditorStateAsync() =>
-        _cycle.StateAsync(_disposed || _busy || _deliveryPending, !_cycle.ReadingSaved && EditorChanged || _saveUncertain, _operationVersion);
+        _cycle.StateAsync(_disposed || _busy || _deliveryPending, !_cycle.ReadingSaved && ProtectedEditorChanged || _saveUncertain, _operationVersion);
 
     private Task<bool> WriteFromToolbarAsync()
     {
@@ -130,7 +132,9 @@
 
     private Task CompleteEditorAsync() => _ready && !_cycle.ReadingSaved && _savedResult is { } saved ? ReturnSavedAsync(saved) : Task.CompletedTask;
 
-    private async Task ReloadEditorAsync()
+    private Task ReloadEditorAsync() => ReloadEditorAsync(false);
+
+    private async Task ReloadEditorAsync(bool restoreDraft)
     {
         if (_busy || _deliveryPending || _disposed || _saveUncertain) return;
         _cycle.ReadingSaved = _savedResult is not null;
@@ -149,12 +153,17 @@
         _selectionVersion++;
         Types.CancelChoice();
         _operationVersion++;
-        await LoadAsync();
+        await LoadAsync(restoreDraft);
     }
 
-    private void RefreshNotifications()
+    private async Task RefreshNotifications()
     {
         if (_busy || _deliveryPending || _disposed || _saveUncertain) return;
+        if (!_ready && _draftRecovery)
+        {
+            await ReloadEditorAsync(true);
+            return;
+        }
         if (_card is null) return;
         if (_nestedDraft is not null)
         {
@@ -167,7 +176,7 @@
 
     private async Task BeforeNavigationAsync(LocationChangingContext context)
     {
-        if (_savedResult is not null || !EditorChanged) return;
+        if (_savedResult is not null || !ProtectedEditorChanged) return;
         if (_busy || !await _cycle.AllowNavigationAsync(Dialogs, ReadEditorStateAsync)) context.PreventNavigation();
     }
 
@@ -211,6 +220,7 @@
     private string _submissionLabel = "";
     private bool _bankMode;
     private bool _ready;
+    private bool _draftRecovery;
     private bool _busy = true;
     private bool _loadPending;
     private bool _disposed;
@@ -260,6 +270,7 @@
         _savedResult = null;
         _saveUncertain = false;
         _ready = false;
+        _draftRecovery = false;
         _busy = true;
         try
         {
@@ -287,12 +298,17 @@
         if (!_disposed && version == _operationVersion) await InvokeAsync(StateHasChanged);
     }
 
-    private async Task LoadAsync()
+    private async Task LoadAsync(bool restoreDraft = false)
     {
         if (_request is null) return;
         var version = _operationVersion;
+        var hadDraft = ProtectedEditorChanged;
+        var draftCard = restoreDraft && _draftRecovery ? _card : null;
+        var draftUser = CurrentUser;
+        var draftAccess = _loaded?.AccessLevel;
         _busy = true;
         _error = null;
+        _draftRecovery = hadDraft;
         // До полной загрузки снимка черновик остаётся у прежнего владельца.
         var keepDraft = false;
         var showEditor = false;
@@ -303,34 +319,50 @@
             if (version != _operationVersion) return;
             if (current is not { Id: > 0 }) { _error = "Не удалось подтвердить текущего сотрудника."; return; }
             keepDraft = _ready && current.Id == CurrentUser?.Id;
+            var restore = draftCard is not null && current.Id == draftUser?.Id;
             var loaded = await JuridicalPersonData.ReadAsync(Persons, 0, _request.PersonId, false,
                 cancellationToken: _lifetime.Token);
             if (version != _operationVersion) return;
             if (loaded is null) { _error = "Юридическое лицо не найдено или недоступно."; return; }
             keepDraft &= loaded.Creating || loaded.AccessLevel >= (int)PersonAccessLevel.ResponsibleForPerson;
+            restore = restore && loaded.Card.КодЛица == draftCard!.КодЛица && loaded.AccessLevel == draftAccess &&
+                (loaded.Creating || loaded.AccessLevel >= (int)PersonAccessLevel.ResponsibleForPerson);
             var forms = (await FormData.GetAllAsync(_lifetime.Token)).ToArray();
             if (version != _operationVersion) return;
-            CurrentUser = current;
-            _bank = new();
-            _returnFocus = false;
-            _nestedDraft = null;
-            _loaded = loaded;
-            _card = loaded.Card;
-            if (Creating && !string.IsNullOrWhiteSpace(_request.Text)) _card.Кличка = _request.Text;
-            _bankMode = JuridicalBankSession.IsBank(_card);
-            _responsibleIds = Creating ? [CurrentUser.Id] : _loaded.ResponsibleIds.ToArray();
-            _responsibleNames = Creating ? new() { [CurrentUser.Id] = CurrentUser.Name } : [];
-            Types.Initialize(Creating ? [] : _loaded.TypeIds);
-            _forms = forms;
-            _requisitesVersion++;
-            _savedResult = null;
-            showEditor = true;
-            _cycle.Loaded(EditorFingerprint);
+            if (restore)
+            {
+                CurrentUser = current;
+                _loaded = loaded;
+                _forms = forms;
+                _savedResult = null;
+                showEditor = true;
+            }
+            else
+            {
+                CurrentUser = current;
+                _bank = new();
+                _returnFocus = false;
+                _nestedDraft = null;
+                _loaded = loaded;
+                _card = loaded.Card;
+                if (Creating && !string.IsNullOrWhiteSpace(_request.Text)) _card.Кличка = _request.Text;
+                _bankMode = JuridicalBankSession.IsBank(_card);
+                _responsibleIds = Creating ? [CurrentUser.Id] : _loaded.ResponsibleIds.ToArray();
+                _responsibleNames = Creating ? new() { [CurrentUser.Id] = CurrentUser.Name } : [];
+                Types.Initialize(Creating ? [] : _loaded.TypeIds);
+                _forms = forms;
+                _requisitesVersion++;
+                _savedResult = null;
+                showEditor = true;
+                _cycle.Loaded(EditorFingerprint);
+            }
+            _draftRecovery = false;
         }
         catch (Exception) when (_disposed || version != _operationVersion) { }
         catch (SqlException error)
         {
             showEditor = keepDraft && PersonEditorCycle.IsTemporary(error);
+            _draftRecovery &= PersonEditorCycle.IsTemporary(error);
             _error = "Не удалось загрузить юридическое лицо. Подробности ошибки приведены выше.";
         }
         finally

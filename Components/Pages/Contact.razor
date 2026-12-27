@@ -259,7 +259,7 @@
     [Inject(Key = "DS_person")] private DbManager Persons { get; set; } = null!;
     [Inject(Key = "DS_user")] private DbManager Users { get; set; } = null!;
     [Inject(Key = "country")] private PersonFilterLookupDataSource CountryData { get; set; } = null!;
-    private bool CanWrite => _model is not null && CurrentUser is not null &&
+    private bool CanWrite => _ready && _model is not null && CurrentUser is not null &&
         (_model.Id > 0 ? PersonAccessPolicy.CanEditContact((PersonAccessLevel)_model.AccessLevel, _model.SectionGranted,
             _model.ChangedBy, CurrentUser.Id) : _model.AccessLevel >= 2);
     private bool CanDelete => _ready && _model is { AccessLevel: >= 2, SectionGranted: true };
@@ -349,21 +349,26 @@
                 model.OwnerPersonType = access.PersonType;
                 if (types.Count == 1) model.ContactTypeId = types[0].Id;
                 if (!string.IsNullOrWhiteSpace(_request.InitialText))
-                {
                     model.ContactText = model.OtherContact = model.PhoneNumber = _request.InitialText;
-                    if (model.ContactTypeId is >= 20 and < 40)
-                    {
-                        var normalized = await PersonPhoneData.NormalizeAsync(Users, new("", "", _request.InitialText), _lifetime.Token);
-                        if (version != _operationVersion) return;
-                        model.CountryPhoneCode = normalized.CountryCode; model.CityPhoneCode = normalized.CityCode;
-                        model.PhoneNumber = normalized.Number;
-                        direction = normalized.Direction;
-                    }
-                }
             }
             keepDraft &= _model is not null && model.OwnerPersonId == _model.OwnerPersonId &&
                 model.AccessLevel == _model.AccessLevel && model.SectionGranted == _model.SectionGranted &&
                 model.ChangedBy == _model.ChangedBy && model.AccessLevel > 0;
+            if (_model is not null)
+            {
+                _model.AccessLevel = model.AccessLevel;
+                _model.SectionGranted = model.SectionGranted;
+                _model.ChangedBy = model.ChangedBy;
+            }
+            CurrentUser = currentUser;
+            if (model.Id == 0 && !string.IsNullOrWhiteSpace(_request.InitialText) && model.ContactTypeId is >= 20 and < 40)
+            {
+                var normalized = await PersonPhoneData.NormalizeAsync(Users, new("", "", _request.InitialText), _lifetime.Token);
+                if (version != _operationVersion) return;
+                model.CountryPhoneCode = normalized.CountryCode; model.CityPhoneCode = normalized.CityCode;
+                model.PhoneNumber = normalized.Number;
+                direction = normalized.Direction;
+            }
             var text = await PersonContactData.ComputeTextAsync(Persons, PersonContactRules.ForSave(model with { }), 0, _lifetime.Token);
             if (version != _operationVersion) return;
             if (model.ContactTypeId < 40 || model.ContactTypeId == 54) model.ContactText = text;
