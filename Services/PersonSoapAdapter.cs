@@ -57,6 +57,9 @@ public static class PersonSoapAdapter
             if (!inputs.Select(x => x.Name).SequenceEqual(names.Select(n => Ns + n)) ||
                 inputs.Any(x => x.HasElements)) return Fault(true);
 
+            // Синтаксис строки фильтров проверяем до любого обращения к БД, включая DS_user.
+            var filters = method is "Search" or "SearchBIK" or "SearchSWIFT" or "RW_Search"
+                ? PersonSoapSearch.Parse(inputs[1].Value) : null;
             var actor = await Employee.GetCurrentWithRolesAsync(users, name, token);
             if (actor is not { Id: > 0 }) return Results.StatusCode(403);
             var result = new XElement(Ns + (method + "Response"));
@@ -97,7 +100,7 @@ public static class PersonSoapAdapter
                     Add(await PersonSoapData.RailCaptionAsync(persons, actor, (int)inputs[0], method == "RW_GetFormatCaption", token));
                     break;
                 case "RW_Search":
-                    Add(await PersonSoapSearch.RailAsync(persons, actor, inputs[0].Value, inputs[1].Value, token));
+                    Add(await PersonSoapSearch.RailAsync(persons, actor, inputs[0].Value, filters!, token));
                     break;
                 case "IsCountryInCustomUnion":
                     Add(await PersonSoapData.UnionCountAsync(persons, actor, (int)inputs[0], token));
@@ -107,12 +110,12 @@ public static class PersonSoapAdapter
                         inputs[2].Value, inputs[3].Value, (int)inputs[4], token));
                     break;
                 case "Search":
-                    Add(await PersonSoapSearch.SearchAsync(persons, actor, inputs[0].Value, inputs[1].Value, token));
+                    Add(await PersonSoapSearch.SearchAsync(persons, actor, inputs[0].Value, filters!, token));
                     break;
                 case "SearchBIK":
                 case "SearchSWIFT":
                     var bank = await PersonSoapSearch.BankAsync(persons, actor, method == "SearchSWIFT",
-                        inputs[0].Value, inputs[1].Value, token);
+                        inputs[0].Value, filters!, token);
                     Add(bank.Matches);
                     result.Add(new XElement(Ns + "id", bank.Id));
                     break;
