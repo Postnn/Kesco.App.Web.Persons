@@ -9,21 +9,17 @@
 
 @if (_error is not null)
 {
-    <MudAlert Severity="Severity.Warning">@_error</MudAlert>
+    <MudAlert Dense="true" Severity="Severity.Warning">@_error</MudAlert>
 }
 @if (_summary is not null)
 {
-    <div>
-        <span>Дебиторская задолженность: </span>
+    <div class="persons-receivable">
         @if (ReportAddress is not null)
         {
-            <span>@_summary.Description</span>
-            <ClayButton Icon="@Icons.Material.Filled.Assessment" Text="Отчёт" Disabled="_opening" OnClick="OpenReportAsync" />
+            <ClayButton Icon="@Icons.Material.Filled.Assessment" Text="Открыть отчёт «Дебиторская задолженность»"
+                        Disabled="_opening" OnClick="OpenReportAsync" />
         }
-        else
-        {
-            <span>@_summary.Description</span>
-        }
+        <span>@_summary.Description</span>
     </div>
 }
 
@@ -84,7 +80,8 @@
                     throw new UnauthorizedAccessException();
                 access = current;
             }
-            var accounting = Services.GetRequiredKeyedService<DbManager>("DS_Buh");
+            var accounting = Services.GetKeyedService<DbManager>("DS_Buh");
+            if (accounting is null) return;
             var summary = await PersonReceivable.ReadAsync(accounting, access, actor, token);
             if (token.IsCancellationRequested) return;
             _summary = summary;

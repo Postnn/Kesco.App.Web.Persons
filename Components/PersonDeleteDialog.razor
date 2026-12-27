@@ -11,64 +11,66 @@
 
 <MudDialog>
     <DialogContent>
-        @if (_session is not null)
-        {
-            <ClaySelect TItem="PersonLookup" TValue="int?" DataSource="SourceSelect" Options="_sourceOptions"
-                        ValueSelector="@(person => (int?)person.Id)" TextSelector="@(person => person.Name)"
-                        Value="_sourceId" ValueChanged="@(ChangeSourceAsync)" />
-            <div data-preview="source">
-                @PreviewText(_session.SourcePreview, _session.LoadingSource)
-                @if (_session.SourcePreview is { } source)
-                {
-                    <iframe inert @key="source.PersonId" title="Удаляемое лицо" width="100%" height="260"
-                            src="@($"Dossier.aspx?PersonMainMenu=false&id={source.PersonId}")"></iframe>
-                }
-                else if (_session.SourceFailed)
-                {
-                    <MudAlert Severity="Severity.Warning">Досье недоступно.</MudAlert>
-                    <ClayButton Icon="@Icons.Material.Filled.Refresh" Text="Повторить чтение"
-                                OnClick="@(() => ChangeSourceAsync(_session.SourceId))" />
-                }
-            </div>
-            <ClayCheckbox State="_withoutReplacement" StateChanged="@(value => SetWithoutReplacement(value == true))" Label="Удалить без замещения" />
-            <ClayCheckbox State="_withReplacement" StateChanged="@(value => SetWithReplacement(value == true))" Label="Заместить другим лицом" />
-            @if (_session.Mode == PersonDeleteMode.WithReplacement)
+        <div class="persons-dialog">
+            @if (_session is not null)
             {
-                <ClaySelect TItem="PersonLookup" TValue="int?" DataSource="_replacementSelect" Options="_replacementOptions"
+                <ClaySelect TItem="PersonLookup" TValue="int?" DataSource="SourceSelect" Options="_sourceOptions"
                             ValueSelector="@(person => (int?)person.Id)" TextSelector="@(person => person.Name)"
-                            Value="_replacementId" ValueChanged="@(ChangeReplacementAsync)" />
-                @if (_session.SourceId is > 0 && _session.SourceId == _session.ReplacementId)
-                {
-                    <MudAlert Severity="Severity.Warning">Нельзя заменить лицо самим собой.</MudAlert>
-                }
-                <div data-preview="replacement">
-                    @PreviewText(_session.ReplacementPreview, _session.LoadingReplacement)
-                    @if (_session.ReplacementPreview is { } replacement)
+                            Value="_sourceId" ValueChanged="@(ChangeSourceAsync)" />
+                <div data-preview="source">
+                    @PreviewText(_session.SourcePreview, _session.LoadingSource)
+                    @if (_session.SourcePreview is { } source)
                     {
-                        <iframe inert @key="replacement.PersonId" title="Замещающее лицо" width="100%" height="260"
-                                src="@($"Dossier.aspx?PersonMainMenu=false&id={replacement.PersonId}")"></iframe>
+                        <iframe inert @key="source.PersonId" title="Удаляемое лицо" width="100%" height="260"
+                                src="@($"Dossier.aspx?PersonMainMenu=false&id={source.PersonId}")"></iframe>
                     }
-                    else if (_session.ReplacementFailed)
+                    else if (_session.SourceFailed)
                     {
                         <MudAlert Severity="Severity.Warning">Досье недоступно.</MudAlert>
                         <ClayButton Icon="@Icons.Material.Filled.Refresh" Text="Повторить чтение"
-                                    OnClick="@(() => ChangeReplacementAsync(_session.ReplacementId))" />
+                                    OnClick="@(() => ChangeSourceAsync(_session.SourceId))" />
                     }
                 </div>
+                <ClayCheckbox State="_withoutReplacement" StateChanged="@(value => SetWithoutReplacement(value == true))" Label="Удалить без замещения" />
+                <ClayCheckbox State="_withReplacement" StateChanged="@(value => SetWithReplacement(value == true))" Label="Заместить другим лицом" />
+                @if (_session.Mode == PersonDeleteMode.WithReplacement)
+                {
+                    <ClaySelect TItem="PersonLookup" TValue="int?" DataSource="_replacementSelect" Options="_replacementOptions"
+                                ValueSelector="@(person => (int?)person.Id)" TextSelector="@(person => person.Name)"
+                                Value="_replacementId" ValueChanged="@(ChangeReplacementAsync)" />
+                    @if (_session.SourceId is > 0 && _session.SourceId == _session.ReplacementId)
+                    {
+                        <MudAlert Severity="Severity.Warning">Нельзя заменить лицо самим собой.</MudAlert>
+                    }
+                    <div data-preview="replacement">
+                        @PreviewText(_session.ReplacementPreview, _session.LoadingReplacement)
+                        @if (_session.ReplacementPreview is { } replacement)
+                        {
+                            <iframe inert @key="replacement.PersonId" title="Замещающее лицо" width="100%" height="260"
+                                    src="@($"Dossier.aspx?PersonMainMenu=false&id={replacement.PersonId}")"></iframe>
+                        }
+                        else if (_session.ReplacementFailed)
+                        {
+                            <MudAlert Severity="Severity.Warning">Досье недоступно.</MudAlert>
+                            <ClayButton Icon="@Icons.Material.Filled.Refresh" Text="Повторить чтение"
+                                        OnClick="@(() => ChangeReplacementAsync(_session.ReplacementId))" />
+                        }
+                    </div>
+                }
+                @if (!_session.ExecutionAllowed)
+                {
+                    <MudAlert Severity="Severity.Warning">Выполнение удаления отключено на этом стенде.</MudAlert>
+                }
+                @if (_session.Uncertain)
+                {
+                    <MudAlert Severity="Severity.Error">Исход удаления неизвестен. Повторная команда запрещена до сверки.</MudAlert>
+                }
+                @if (_error is not null)
+                {
+                    <MudAlert Severity="Severity.Warning">@_error</MudAlert>
+                }
             }
-            @if (!_session.ExecutionAllowed)
-            {
-                <MudAlert Severity="Severity.Warning">Выполнение удаления отключено на этом стенде.</MudAlert>
-            }
-            @if (_session.Uncertain)
-            {
-                <MudAlert Severity="Severity.Error">Исход удаления неизвестен. Повторная команда запрещена до сверки.</MudAlert>
-            }
-            @if (_error is not null)
-            {
-                <MudAlert Severity="Severity.Warning">@_error</MudAlert>
-            }
-        }
+        </div>
     </DialogContent>
     <DialogActions>
         <ClayToolbarButton Options="_delete" Disabled="@(!CanExecute)" OnClick="RequestDeleteAsync" />
@@ -88,8 +90,8 @@
     private int? _sourceId, _replacementId;
     private bool _withoutReplacement, _withReplacement, _confirming;
     private string? _error;
-    private readonly ClaySelectOptions _sourceOptions = new() { Label = "Удаляемое лицо", Required = true };
-    private readonly ClaySelectOptions _replacementOptions = new() { Label = "Замещающее лицо", Required = true };
+    private readonly ClaySelectOptions _sourceOptions = new() { LabelPlacement = ClayLabelPlacement.Left, Label = "Удаляемое лицо", Required = true };
+    private readonly ClaySelectOptions _replacementOptions = new() { LabelPlacement = ClayLabelPlacement.Left, Label = "Замещающее лицо", Required = true };
     private readonly ClayToolbarButtonOptions _delete = new() { Text = "Удалить", Color = Color.Error, Icon = Icons.Material.Filled.Delete };
     private readonly ClayToolbarButtonOptions _cancel = new() { Text = "Отмена", Icon = Icons.Material.Filled.Close };
 

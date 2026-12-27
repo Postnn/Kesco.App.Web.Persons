@@ -35,7 +35,11 @@ public static class PersonDossierLinks
             var key = personType == 1 ? "URI_requisites_form" : "URI_natural_form";
             address = config[key];
             if (string.IsNullOrWhiteSpace(address))
-                error = $"Редактор ещё не перенесён. Не настроен действующий параметр {key}.";
+            {
+                // Сначала согласовать свободный период, затем открыть редактор выбранного вида лица.
+                address = new Uri(baseUri, "Card.aspx").AbsoluteUri;
+                urlParameters = $"idclient={personId}";
+            }
             urlParameters ??= personType == 1
                 ? $"id=0&PersonID={personId}&type=1"
                 : $"id=0&PersonID={personId}&type=2&act=1";
@@ -52,6 +56,10 @@ public static class PersonDossierLinks
                     address = config[key];
                     if (string.IsNullOrWhiteSpace(address)) error = $"Не настроен параметр {key}.";
                 }
+            }
+            else if (KnownLocalRoutes.Contains(formUrl.Split('?', '#')[0]) && !formUrl.Contains('\\'))
+            {
+                address = new Uri(baseUri, formUrl).AbsoluteUri;
             }
             else if (formUrl.StartsWith('/') && !formUrl.StartsWith("//") && !formUrl.Contains('\\'))
             {
@@ -100,7 +108,22 @@ public static class PersonDossierLinks
         if (urlParameters is not null)
         {
             if (urlParameters.StartsWith('@') && !urlParameters.Contains('=', StringComparison.Ordinal))
-                urlParameters = config[urlParameters.Replace("@", "")];
+            {
+                var key = urlParameters[1..];
+                urlParameters = config[key];
+                // В MVC эти восемь направлений были заданы в Web.config самого Persons.
+                if (urlParameters is null && new Uri(baseUri, address).AbsolutePath.Equals(
+                    new Uri(baseUri, "Link.aspx").AbsolutePath, StringComparison.OrdinalIgnoreCase) &&
+                    baseUri.IsBaseOf(new Uri(baseUri, address)))
+                {
+                    var link = Regex.Match(key, @"^link_([pc])([1-4])_Params$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+                    if (link.Success)
+                    {
+                        var side = link.Groups[1].Value.Equals("p", StringComparison.OrdinalIgnoreCase) ? "Parent" : "Child";
+                        urlParameters = $"PersonLink{side}=@id&PersonLinkType={link.Groups[2].Value}";
+                    }
+                }
+            }
             if (urlParameters is null) return new(null, "Не настроены параметры URL.");
             urlParameters = Regex.Replace(urlParameters, "@id", personId.ToString(CultureInfo.InvariantCulture), RegexOptions.IgnoreCase);
             var query = QueryHelpers.ParseQuery(urlParameters.TrimStart('?'));

@@ -17,69 +17,104 @@
 @inject IDialogService Dialogs
 @inject PersonSaveOperationSession SaveSession
 
-<PageTitle>Реквизиты юридического лица</PageTitle>
 @if (!Embedded)
 {
+    <PageTitle>Реквизиты юридического лица</PageTitle>
     <NavigationLock ConfirmExternalNavigation="@(EditorChanged && _savedValue is null)" OnBeforeInternalNavigation="BeforeNavigationAsync" />
 }
-<ClayPageHeader HasMenu="true" Title="Реквизиты юридического лица" />
-<ClayEntityForm Loading="_busy" LoadingText="Загрузка реквизитов…">
-    <Toolbar>
-        @if (Embedded || _request is { CardId: 0, PersonId: null })
-        {
-            <ClayToolbar>
-                <ClayToolbarButton Options="_accept" Disabled="@(_busy || !_ready)" OnClick="AcceptAsync" />
-                <ClayToolbarButton Options="_cancel" Disabled="_busy" OnClick="CancelAsync" />
-            </ClayToolbar>
-        }
-        else
-        {
-            <ClayEditorToolbar @key="_operationVersion" Modified="EditorChanged" IsNew="@(_card?.КодКарточки == 0)"
-                               SaveBlocked="@(_busy || !_ready || _deliveryPending || _saveUncertain || _savedValue is not null || !CanWrite)"
-                               ResetBlocked="@(_busy || _deliveryPending || _saveUncertain)"
-                               SaveAsync="WriteFromToolbarAsync" OnSavedClose="CompleteEditorAsync" OnDiscardClose="DiscardEditorAsync"
-                               OnReload="ReloadEditorAsync" OnRefreshNotifications="RefreshNotifications" ReadStateAsync="ReadEditorStateAsync">
-                <BeforeRefresh>
-                    @if (_ready && !_cycle.ReadingSaved && _savedValue is not null)
-                    {
-                        <ClayToolbarButton Options="_retryDelivery" Disabled="@(_deliveryPending || _busy)" OnClick="CompleteEditorAsync" />
-                    }
-                    @if (CanDelete && _savedValue is null)
-                    {
-                        <ClayToolbarButton Options="_delete" Disabled="@(_busy || !_ready || _deliveryPending || _saveUncertain)" OnClick="DeleteAsync" />
-                    }
-                </BeforeRefresh>
-            </ClayEditorToolbar>
-        }
-    </Toolbar>
-    <ChildContent>
+@if (Embedded)
+{
+    @Fields
+    <div class="persons-local-actions">
+        <ClayToolbarButton Options="_accept" Disabled="@(_busy || !_ready)" OnClick="AcceptAsync" />
+        <ClayToolbarButton Options="_cancel" Disabled="_busy" OnClick="CancelAsync" />
+        <span>Изменения реквизитов сохраняются вместе с лицом.</span>
+    </div>
+}
+else
+{
+    <ClayEntityForm Loading="_busy" LoadingText="Загрузка реквизитов…">
+        <Toolbar>
+            @if (_request is { CardId: 0, PersonId: null })
+            {
+                <ClayToolbar>
+                    <ClayToolbarButton Options="_accept" Disabled="@(_busy || !_ready)" OnClick="AcceptAsync" />
+                    <ClayToolbarButton Options="_cancel" Disabled="_busy" OnClick="CancelAsync" />
+                </ClayToolbar>
+            }
+            else
+            {
+                <ClayEditorToolbar @key="_operationVersion" Modified="EditorChanged" IsNew="@(_card?.КодКарточки == 0)"
+                                   SaveBlocked="@(_busy || !_ready || _deliveryPending || _saveUncertain || _savedValue is not null || !CanWrite)"
+                                   ResetBlocked="@(_busy || _deliveryPending || _saveUncertain)"
+                                   SaveAsync="WriteFromToolbarAsync" OnSavedClose="CompleteEditorAsync" OnDiscardClose="DiscardEditorAsync"
+                                   OnReload="ReloadEditorAsync" OnRefreshNotifications="RefreshNotifications" ReadStateAsync="ReadEditorStateAsync">
+                    <BeforeRefresh>
+                        @if (_ready && !_cycle.ReadingSaved && _savedValue is not null)
+                        {
+                            <ClayToolbarButton Options="_retryDelivery" Disabled="@(_deliveryPending || _busy)" OnClick="CompleteEditorAsync" />
+                        }
+                        @if (CanDelete && _savedValue is null)
+                        {
+                            <ClayToolbarButton Options="_delete" Disabled="@(_busy || !_ready || _deliveryPending || _saveUncertain)" OnClick="DeleteAsync" />
+                        }
+                    </BeforeRefresh>
+                </ClayEditorToolbar>
+            }
+        </Toolbar>
+        <ChildContent>@Fields</ChildContent>
+    </ClayEntityForm>
+}
+
+@code {
+    private RenderFragment Fields => @<div class="persons-requisites">
         @if (_error is not null) { <ClayAlert Severity="Severity.Warning" Message="@_error" /> }
         @if (_ready && _card is not null)
         {
             <ClayEditorFocusScope FocusOnReady="@(!Embedded)" Label="Реквизиты юридического лица" Ready="_ready" Inert="_busy || !CanWrite || _saveUncertain || _savedValue is not null">
-                <div class="d-flex flex-wrap gap-3">
-                    <ClayConfirmedDateInput @ref="_fromDate" Date="@_card.От" DateChanged="value => _card.От = value" Label="С" Editable="true" Clearable="true" Variant="Variant.Outlined" />
-                    <ClayConfirmedDateInput @ref="_toDate" Date="@_card.До" DateChanged="value => _card.До = value" Label="По" Editable="true" Clearable="true" Variant="Variant.Outlined" />
+                <div class="persons-period">
+                    <span class="persons-period-label">Срок действия</span>
+                    <label for="persons-requisites-from">С</label>
+                    <ClayConfirmedDateInput @ref="_fromDate" Date="@_card.От" DateChanged="value => _card.От = value" InputId="persons-requisites-from" Class="clay-date clay-form-field" Editable="true" Clearable="true" Variant="Variant.Outlined" />
+                    <label for="persons-requisites-to">По</label>
+                    <ClayConfirmedDateInput @ref="_toDate" Date="@_card.До" DateChanged="value => _card.До = value" InputId="persons-requisites-to" Class="clay-date clay-form-field" Editable="true" Clearable="true" Variant="Variant.Outlined" />
                 </div>
-                <ClayDropDownList TItem="PersonFilterLookup" TValue="int?" Items="LegalForms"
-                    ValueSelector="@(item => (int?)item.Id)" TextSelector="@(item => item.Name)"
-                    Value="@_card.КодОргПравФормы" ValueChanged="ChangeForm" Options="_formOptions" />
+                @if (!Embedded && Existing && _card.КодТерритории is null or 0)
+                {
+                    <span class="mud-text-secondary">Страна регистрации не указана в данных лица. Сохранённые коды и полное название доступны только для просмотра.</span>
+                }
+                @if (RussianFields || _card.КодОргПравФормы.HasValue)
+                {
+                    <ClayDropDownList TItem="PersonFilterLookup" TValue="int?" Items="LegalForms"
+                        ValueSelector="@(item => (int?)item.Id)" TextSelector="@(item => item.Name)"
+                        Value="@_card.КодОргПравФормы" ValueChanged="ChangeForm" Options="_formOptions" />
+                }
                 <ClayTextBox @ref="_nameBox" Value="@_card.КраткоеНазваниеРус" ValueChanged="value => ChangeShortRus(value)" Options="_shortRus" />
-                <ClayTextBox Value="@_card.КраткоеНазваниеРусРП" ValueChanged="value => _card.КраткоеНазваниеРусРП = value" Options="_shortGen" />
                 <ClayTextBox Value="@_card.КраткоеНазваниеЛат" ValueChanged="value => _card.КраткоеНазваниеЛат = value" Options="_shortLat" />
-                <ClayTextArea Value="@_card.ПолноеНазвание" ValueChanged="value => ChangeFullName(value)" Options="_fullName" />
-                <ClayTextBox Value="@_card.ОКОНХ" ValueChanged="value => _card.ОКОНХ = value" Options="_okonh" />
-                <ClayTextBox Value="@_card.ОКВЭД" ValueChanged="value => _card.ОКВЭД = value" Options="_okved" />
-                <ClayTextBox Value="@_card.КПП" ValueChanged="value => _card.КПП = value" Options="_kpp" />
+                @if (FullNameAllowed || !string.IsNullOrEmpty(_card.ПолноеНазвание))
+                {
+                    <ClayTextArea Value="@_card.ПолноеНазвание" ValueChanged="value => ChangeFullName(value)" Options="_fullName" />
+                }
+                @if (RussianFields || !string.IsNullOrEmpty(_card.ОКОНХ))
+                {
+                    <ClayTextBox Value="@_card.ОКОНХ" ValueChanged="value => _card.ОКОНХ = value" Options="_okonh" />
+                }
+                @if (RussianFields || !string.IsNullOrEmpty(_card.ОКВЭД))
+                {
+                    <ClayTextBox Value="@_card.ОКВЭД" ValueChanged="value => _card.ОКВЭД = value" Options="_okved" />
+                }
+                @if (RussianFields || !string.IsNullOrEmpty(_card.КПП))
+                {
+                    <ClayTextBox Value="@_card.КПП" ValueChanged="value => _card.КПП = value" Options="_kpp" />
+                }
                 <ClayTextBox Value="@_card.КодЖД" ValueChanged="value => _card.КодЖД = value" Options="_rwid" />
                 <ClayTextBox Value="@_card.АдресЮридический" ValueChanged="value => _card.АдресЮридический = value" Options="_address" />
                 <ClayTextBox Value="@_card.АдресЮридическийЛат" ValueChanged="value => _card.АдресЮридическийЛат = value" Options="_addressLat" />
+                <ClayTextBox Value="@_card.КраткоеНазваниеРусРП" ValueChanged="value => _card.КраткоеНазваниеРусРП = value" Options="_shortGen" />
             </ClayEditorFocusScope>
         }
-    </ChildContent>
-</ClayEntityForm>
+    </div>;
 
-@code {
     private readonly PersonEditorCycle _cycle = new();
     private readonly ClayToolbarButtonOptions _retryDelivery = new() { Text = "Повторить возврат", Icon = Icons.Material.Filled.Send };
     private string EditorFingerprint
@@ -127,7 +162,7 @@
             _error = "Исправьте ошибки в датах.";
             return;
         }
-        var errors = JuridicalPersonRules.Validate(_card, true);
+        var errors = ValidateRequisites();
         _error = errors.Count == 0 ? null : string.Join(" ", errors);
     }
 
@@ -152,17 +187,17 @@
     private readonly ClayToolbarButtonOptions _accept = new() { Text = "ОК", Icon = Icons.Material.Filled.Check, Color = Color.Primary, Variant = Variant.Filled };
     private readonly ClayToolbarButtonOptions _cancel = new() { Text = "Отмена", Icon = Icons.Material.Filled.Cancel };
     private readonly ClayToolbarButtonOptions _delete = new() { Text = "Удалить", Icon = Icons.Material.Filled.Delete, Color = Color.Error };
-    private readonly ClayDropDownListOptions _formOptions = new() { Label = "Организационно-правовая форма" };
-    private readonly ClayTextBoxOptions _shortRus = new() { Label = "Краткое название", MaxLength = 200, Immediate = true };
-    private readonly ClayTextBoxOptions _shortGen = new() { Label = "Краткое название в родительном падеже", MaxLength = 200, Immediate = true };
-    private readonly ClayTextBoxOptions _shortLat = new() { Label = "Краткое название (латиница)", MaxLength = 200, Immediate = true };
-    private readonly ClayTextAreaOptions _fullName = new() { Label = "Полное название", MaxLength = 300, Lines = 2, Immediate = true };
-    private readonly ClayTextBoxOptions _okonh = new() { Label = "ОКОНХ", MaxLength = 5, Immediate = true };
-    private readonly ClayTextBoxOptions _okved = new() { Label = "ОКВЭД", MaxLength = 8, Immediate = true };
-    private readonly ClayTextBoxOptions _kpp = new() { Label = "КПП", MaxLength = 20, Immediate = true };
-    private readonly ClayTextBoxOptions _rwid = new() { Label = "Код ЖД", MaxLength = 35, Immediate = true };
-    private readonly ClayTextBoxOptions _address = new() { Label = "Юридический адрес", MaxLength = 300, Immediate = true };
-    private readonly ClayTextBoxOptions _addressLat = new() { Label = "Юридический адрес (латиница)", MaxLength = 300, Immediate = true };
+    private readonly ClayDropDownListOptions _formOptions = new() { LabelPlacement = ClayLabelPlacement.Left, Label = "Организационно-правовая форма" };
+    private readonly ClayTextBoxOptions _shortRus = new() { LabelPlacement = ClayLabelPlacement.Left, Label = "Краткое название", MaxLength = 200, Immediate = true };
+    private readonly ClayTextBoxOptions _shortGen = new() { LabelPlacement = ClayLabelPlacement.Left, Label = "Краткое название в родительном падеже", MaxLength = 200, Immediate = true };
+    private readonly ClayTextBoxOptions _shortLat = new() { LabelPlacement = ClayLabelPlacement.Left, Label = "Краткое название (латиница)", MaxLength = 200, Immediate = true };
+    private readonly ClayTextAreaOptions _fullName = new() { LabelPlacement = ClayLabelPlacement.Left, Label = "Полное название", MaxLength = 300, Lines = 2, Immediate = true };
+    private readonly ClayTextBoxOptions _okonh = new() { LabelPlacement = ClayLabelPlacement.Left, Label = "ОКОНХ", MaxLength = 5, Immediate = true };
+    private readonly ClayTextBoxOptions _okved = new() { LabelPlacement = ClayLabelPlacement.Left, Label = "ОКВЭД", MaxLength = 8, Immediate = true };
+    private readonly ClayTextBoxOptions _kpp = new() { LabelPlacement = ClayLabelPlacement.Left, Label = "КПП", MaxLength = 20, Immediate = true };
+    private readonly ClayTextBoxOptions _rwid = new() { LabelPlacement = ClayLabelPlacement.Left, Label = "Код ЖД", MaxLength = 35, Immediate = true };
+    private readonly ClayTextBoxOptions _address = new() { LabelPlacement = ClayLabelPlacement.Left, Label = "Юридический адрес", MaxLength = 300, Immediate = true };
+    private readonly ClayTextBoxOptions _addressLat = new() { LabelPlacement = ClayLabelPlacement.Left, Label = "Юридический адрес (латиница)", MaxLength = 300, Immediate = true };
     private readonly CancellationTokenSource _lifetime = new();
     private CancellationTokenSource _operationLifetime = new();
     private ClayConfirmedDateInput _fromDate = null!;
@@ -205,6 +240,14 @@
     [Inject(Key = "DS_user")] private DbManager Users { get; set; } = null!;
     [Inject(Key = "incorporationForm")] private PersonFilterLookupDataSource FormData { get; set; } = null!;
     private sealed record SavedRecord(int Id, int PersonId, string Label, int? SectionId);
+    private bool RussianFields => Embedded || _card?.КодТерритории == (int)Территории.Российская_Федерация;
+    private bool FullNameAllowed => RussianFields || _card?.КодТерритории == (int)Территории.Казахстан;
+    private bool EditingVersion => !Embedded && _loaded?.Card.WhatDo == SaveAction.РедактироватьКарточку;
+
+    private IReadOnlyList<string> ValidateRequisites() => EditingVersion
+        ? JuridicalPersonRules.ValidateVersion(_card!, _loaded!.Card)
+        : JuridicalPersonRules.Validate(_card!, !Embedded);
+
     private bool Existing => _card?.КодЛица > 0;
     private bool CanWrite => !Existing || _loaded?.AccessLevel >= (int)PersonAccessLevel.ResponsibleForPerson;
     private bool CanDelete => _ready && CanWrite && _card?.WhatDo == SaveAction.РедактироватьКарточку && _loaded?.CardCount > 1;
@@ -308,7 +351,9 @@
             if (version != _operationVersion) return;
             _readerLogin = login;
             _loaded = loaded;
-            _card = loaded.Card;
+            _card = Clone(loaded.Card);
+            _formOptions.ReadOnly = _okonh.ReadOnly = _okved.ReadOnly = _kpp.ReadOnly = !RussianFields;
+            _fullName.ReadOnly = !FullNameAllowed;
             if (_card.WhatDo == SaveAction.СоздатьКарточку)
             {
                 _card.От = _request.From;
@@ -351,7 +396,7 @@
             _error = "Исправьте ошибки в датах перед сохранением.";
             return;
         }
-        var errors = JuridicalPersonRules.Validate(_card, !Embedded);
+        var errors = ValidateRequisites();
         if (errors.Count > 0) { _error = string.Join(" ", errors); return; }
         if (Embedded || !Existing)
         {
@@ -382,7 +427,8 @@
             var operation = await SaveSession.RunAsync(async token =>
             {
                 var login = (await Auth.GetAuthenticationStateAsync()).User.Identity?.Name;
-                var command = JuridicalPersonRules.ForSave(_card, true);
+                // Проверенные по исходной версии поля нельзя очищать при изменении периода.
+                var command = JuridicalPersonRules.ForSave(_card, standalone: !EditingVersion);
                 var result = await PersonCardSaveData.SaveAsync(Persons, Users, login, command, null,
                     _request?.OperationTypeId != 0, token);
                 return result.Status == PersonSaveStatus.Issues

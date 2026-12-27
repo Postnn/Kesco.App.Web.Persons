@@ -23,14 +23,14 @@
                 max-height: none !important;
                 overflow: visible !important;
             }
-            .clay-form-toolbar, .clay-entity-form-footer, [data-print-hidden="true"],
+            [data-clay-navigation-menu], .clay-form-toolbar, .clay-entity-form-footer, [data-print-hidden="true"],
             .mud-popover, .clay-entity-form-content button { display: none !important; }
             .clay-filter-section__header { break-after: avoid; }
             .clay-filter-section__body { overflow-wrap: anywhere; }
         }
     </style>
 </HeadContent>
-<ClayPageHeader Title="@_title" />
+<ClayPageHeader HasMenu="@(_entry is { Status: PersonDossierEntryStatus.Ready, ShowMainMenu: true })" />
 <ClayEntityForm Loading="_loading" LoadingText="Загрузка досье…" ToolbarVisible="false">
     <ChildContent>
         @if (_message is not null)
@@ -39,14 +39,10 @@
         }
         else if (_entry?.Status == PersonDossierEntryStatus.Ready)
         {
-            <section aria-label="Основные сведения">
-                <dl>
-                    <dt>Псевдоним</dt>
-                    <dd>@_entry.PersonName</dd>
-                    <dt>Код лица</dt>
-                    <dd>@_entry.PersonId</dd>
-                    @if (_entry.EmployeeId.HasValue)
-                    {
+            @if (_entry.EmployeeId.HasValue)
+            {
+                <section class="persons-identity" aria-label="Основные сведения">
+                    <dl>
                         <dt>Сотрудник</dt>
                         <dd>
                             @if (EmployeeUrl(_entry.EmployeeId.Value) is { } userUrl)
@@ -63,12 +59,12 @@
                                 @_entry.EmployeeId @_entry.EmployeeName
                             }
                         </dd>
-                    }
-                </dl>
-            </section>
+                    </dl>
+                </section>
+            }
             <PersonDossierSections @key="_entry.PersonId" PersonId="_entry.PersonId.Value" PersonType="_entry.CardType!.Value"
                                    CurrentUser="CurrentUser!" ShowMainMenu="_entry.ShowMainMenu" TerritoryId="_entry.TerritoryId"
-                                   Unavailable="HandleUnavailable" Preferences="_preferences" Clid="_request!.Clid"
+                                   Unavailable="HandleUnavailable" PersonChanged="ReloadEntry" Preferences="_preferences" Clid="_request!.Clid"
                                    HideOldVersion="_request!.HideOldVersion" />
         }
         else if (_entry?.Status == PersonDossierEntryStatus.EmployeeWithoutPerson)
@@ -115,7 +111,9 @@
     private PersonEditorPreferences _preferences = PersonEditorPreferences.Default;
 
     /// <inheritdoc />
-    protected override void OnParametersSet()
+    protected override void OnParametersSet() => ReloadEntry();
+
+    private void ReloadEntry()
     {
         _pending?.Cancel();
         _version++;

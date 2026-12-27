@@ -7,35 +7,42 @@
 @implements IDisposable
 
 <PageTitle>Сравнение сотрудника с физлицом</PageTitle>
+<ClayPageHeader HasMenu="true" Title="Сравнение сотрудника с физлицом" />
 <ClayEntityForm Loading="_busy" LoadingText="Сравнение сотрудника с физлицом…">
     <ChildContent>
-        @if (_status is not null and not PersonComparisonReadStatus.Ready)
-        {
-            <MudAlert Severity="Severity.Warning">@StatusText</MudAlert>
-        }
-        else if (_result is not null)
-        {
-            if (!_result.HasDifferences)
+        <div class="persons-editor">
+            @if (_status is not null and not PersonComparisonReadStatus.Ready)
             {
-                <MudText>Различий не найдено.</MudText>
+                <MudAlert Severity="Severity.Warning">@StatusText</MudAlert>
             }
-            else
+            else if (_result is not null)
             {
-                <MudText Typo="Typo.h6">Различия</MudText>
-                @foreach (var field in _result.Fields)
+                if (!_result.HasDifferences)
                 {
-                    <div data-difference="@field.Field"><strong>@field.Field:</strong> @field.Source вместо @field.Target</div>
+                    <MudText>Различий не найдено.</MudText>
                 }
-                @foreach (var workplace in _result.Workplaces)
+                else
                 {
-                    <div data-difference="Workplace"><strong>@workplace.Organization:</strong> @workplace.Position</div>
+                    <MudText Typo="Typo.h6">Различия</MudText>
+                    @foreach (var field in _result.Fields)
+                    {
+                        <div class="persons-comparison" data-difference="@field.Field">
+                            <strong>@field.Field:</strong>
+                            <span>@field.Source</span>
+                            <span class="mud-text-secondary">вместо @field.Target</span>
+                        </div>
+                    }
+                    @foreach (var workplace in _result.Workplaces)
+                    {
+                        <div class="persons-comparison" data-difference="Workplace"><strong>@workplace.Organization:</strong> @workplace.Position</div>
+                    }
+                }
+                @if (!_result.HasCurrentCard)
+                {
+                    <MudText>Действующей карточки физлица нет — ФИО и пол не сравнивались.</MudText>
                 }
             }
-            @if (!_result.HasCurrentCard)
-            {
-                <MudText>Действующей карточки физлица нет — ФИО и пол не сравнивались.</MudText>
-            }
-        }
+        </div>
     </ChildContent>
 </ClayEntityForm>
 

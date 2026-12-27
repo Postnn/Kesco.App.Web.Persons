@@ -19,7 +19,6 @@
 @inject ClaySelectAdvancedSearchService AdvancedSearch
 
 <PageTitle>Связь лица</PageTitle>
-<ClayPageHeader HasMenu="true" Title="Связь лица" />
 <NavigationLock ConfirmExternalNavigation="@(Modified && _savedResult is null)" OnBeforeInternalNavigation="BeforeNavigationAsync" />
 <EditForm Model="_formModel" OnSubmit="@(async _ => { if (EditorChanged) await SaveAsync(); })">
     <ClayEntityForm Loading="_busy" LoadingText="@(_loaded ? "Сохранение связи…" : "Загрузка связи…")"
@@ -43,40 +42,45 @@
             </ClayEditorToolbar>
         </Toolbar>
         <ChildContent>
-            @if (_error is not null)
-            {
-                <ClayAlert Severity="Severity.Warning" Message="@_error" />
-            }
-            @if (_ready && _request is not null && CurrentType is not null)
-            {
-                <ClayEditorFocusScope @key="_focusVersion" Label="Поля связи лица" Ready="_ready" Inert="_busy || _saveUncertain || _savedResult is not null">
-                    <ClayDropDownList TItem="PersonLinkTypeOption" TValue="int?" Items="_types"
-                                      ValueSelector="@(item => (int?)item.Id)" TextSelector="@(item => $"{item.ParentName} — {item.ChildName}")"
-                                      Value="_typeId" ValueChanged="ChangeType" Options="_typeOptions" />
-                    <div class="d-flex flex-wrap gap-3">
-                        <ClayConfirmedDateInput @ref="_fromDate" Date="_from" DateChanged="value => _from = value" Label="С" Editable="true" Clearable="true" Variant="Variant.Outlined" />
-                        <ClayConfirmedDateInput @ref="_toDate" Date="_to" DateChanged="value => _to = value" Label="По" Editable="true" Clearable="true" Variant="Variant.Outlined" />
-                    </div>
-                    <ClaySelect TItem="PersonLookup" TValue="int?" DataSource="_parentSource"
-                                SelectedItem="_parentItem" SelectedItemChanged="ParentItemChanged"
-                                ValueSelector="@(item => (int?)item.Id)" TextSelector="@(item => item.Name)"
-                                Value="Nullable(_parentId)" ValueChanged="ParentChanged"
-                                AdvancedSearch="OpenParentSearchAsync" Options="_parentOptions" />
-                    <ClaySelect TItem="PersonLookup" TValue="int?" DataSource="_childSource"
-                                SelectedItem="_childItem" SelectedItemChanged="ChildItemChanged"
-                                ValueSelector="@(item => (int?)item.Id)" TextSelector="@(item => item.Name)"
-                                Value="Nullable(_childId)" ValueChanged="ChildChanged"
-                                AdvancedSearch="OpenChildSearchAsync" Options="_childOptions" />
-                    <ClayTextArea Value="_description" ValueChanged="value => _description = value" Options="_descriptionOptions" />
-                    @if (_typeId == (int)ТипыСвязейЛиц.Место_работы_Работник)
-                    {
-                        <ClayField Options="_parameterField">
-                            <ClayRadioGroup TValue="int" Value="_parameter" ValueChanged="value => _parameter = value"
-                                            Items="_parameters" Options="_parameterOptions" />
-                        </ClayField>
-                    }
-                </ClayEditorFocusScope>
-            }
+            <div class="persons-editor">
+                @if (_error is not null)
+                {
+                    <ClayAlert Severity="Severity.Warning" Message="@_error" />
+                }
+                @if (_ready && _request is not null && CurrentType is not null)
+                {
+                    <ClayEditorFocusScope @key="_focusVersion" Label="Поля связи лица" Ready="_ready" Inert="_busy || _saveUncertain || _savedResult is not null">
+                        <ClayDropDownList TItem="PersonLinkTypeOption" TValue="int?" Items="_types"
+                                          ValueSelector="@(item => (int?)item.Id)" TextSelector="@(item => $"{item.ParentName} — {item.ChildName}")"
+                                          Value="_typeId" ValueChanged="ChangeType" Options="_typeOptions" />
+                        <div class="persons-period">
+                            <span class="persons-period-label">Срок действия</span>
+                            <label for="persons-link-from">С</label>
+                            <ClayConfirmedDateInput @ref="_fromDate" Date="_from" DateChanged="value => _from = value" InputId="persons-link-from" Class="clay-date clay-form-field" Editable="true" Clearable="true" Variant="Variant.Outlined" />
+                            <label for="persons-link-to">По</label>
+                            <ClayConfirmedDateInput @ref="_toDate" Date="_to" DateChanged="value => _to = value" InputId="persons-link-to" Class="clay-date clay-form-field" Editable="true" Clearable="true" Variant="Variant.Outlined" />
+                        </div>
+                        <ClaySelect TItem="PersonLookup" TValue="int?" DataSource="_parentSource"
+                                    SelectedItem="_parentItem" SelectedItemChanged="ParentItemChanged"
+                                    ValueSelector="@(item => (int?)item.Id)" TextSelector="@(item => item.Name)"
+                                    Value="Nullable(_parentId)" ValueChanged="ParentChanged"
+                                    AdvancedSearch="OpenParentSearchAsync" Options="_parentOptions" />
+                        <ClaySelect TItem="PersonLookup" TValue="int?" DataSource="_childSource"
+                                    SelectedItem="_childItem" SelectedItemChanged="ChildItemChanged"
+                                    ValueSelector="@(item => (int?)item.Id)" TextSelector="@(item => item.Name)"
+                                    Value="Nullable(_childId)" ValueChanged="ChildChanged"
+                                    AdvancedSearch="OpenChildSearchAsync" Options="_childOptions" />
+                        <ClayTextArea Value="@_description" ValueChanged="value => _description = value" Options="_descriptionOptions" />
+                        @if (_typeId == (int)ТипыСвязейЛиц.Место_работы_Работник)
+                        {
+                            <ClayField Options="_parameterField">
+                                <ClayRadioGroup TValue="int" Value="_parameter" ValueChanged="value => _parameter = value"
+                                                Items="_parameters" Options="_parameterOptions" />
+                            </ClayField>
+                        }
+                    </ClayEditorFocusScope>
+                }
+            </div>
         </ChildContent>
     </ClayEntityForm>
 </EditForm>
@@ -152,16 +156,16 @@
     private readonly object _formModel = new();
     private readonly CancellationTokenSource _lifetime = new();
     private readonly ClayToolbarButtonOptions _delete = new() { Text = "Удалить", Icon = Icons.Material.Filled.Delete };
-    private readonly ClayDropDownListOptions _typeOptions = new() { Label = "Тип связи", Required = true };
+    private readonly ClayDropDownListOptions _typeOptions = new() { LabelPlacement = ClayLabelPlacement.Left, Label = "Тип связи", Required = true };
     private ClayConfirmedDateInput _fromDate = null!;
     private ClayConfirmedDateInput _toDate = null!;
     private bool InvalidDate => _fromDate?.HasErrors == true || _toDate?.HasErrors == true;
-    private readonly ClayTextAreaOptions _descriptionOptions = new() { Label = "Описание", Lines = 2, MaxLength = 300, Immediate = true };
-    private readonly ClayFieldOptions _parameterField = new() { Label = "Право подписи" };
+    private readonly ClayTextAreaOptions _descriptionOptions = new() { LabelPlacement = ClayLabelPlacement.Left, Label = "Описание", Lines = 2, MaxLength = 300, Immediate = true };
+    private readonly ClayFieldOptions _parameterField = new() { Placement = ClayLabelPlacement.Left, Label = "Право подписи" };
     private readonly ClayRadioGroupOptions _parameterOptions = new();
     private readonly ClayRadioOption<int>[] _parameters = [new(0, "Нет"), new(1, "Первая"), new(2, "Вторая")];
-    private readonly ClaySelectOptions _parentOptions = new() { Required = true };
-    private readonly ClaySelectOptions _childOptions = new() { Required = true };
+    private readonly ClaySelectOptions _parentOptions = new() { LabelPlacement = ClayLabelPlacement.Left, Required = true };
+    private readonly ClaySelectOptions _childOptions = new() { LabelPlacement = ClayLabelPlacement.Left, Required = true };
     private CancellationTokenSource? _pending;
     private PersonLinkRequest? _request;
     private PersonDialogEntry? _dialog;
@@ -241,6 +245,7 @@
         catch (FormatException error)
         {
             _error = error.Message;
+            _busy = false;
             _loadPending = false;
         }
     }

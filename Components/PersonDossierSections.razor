@@ -5,6 +5,7 @@
 @using Clayzor.Lib.Entities.Inventory
 @using Clayzor.Lib.Entities.Persons
 @using Clayzor.Lib.Web.Controls.Components.Form
+@using Clayzor.Lib.Web.Controls.Components.Navigation
 @using Clayzor.Lib.Web.Controls.Components.Select
 @using Clayzor.Lib.Web.Controls.Services
 @using Kesco.App.Web.Persons.Services
@@ -15,48 +16,18 @@
 
 @if (ShowMainMenu && _readSucceeded)
 {
-    <ClayToolbar>
-        <ClayMenu Icon="@Icons.Material.Filled.Person" ButtonOptions="PersonMenuOptions">
-            <MudMenuItem Disabled="@(!ConfiguredLink("URI_juridical_form").Available)" OnClick="@(() => CreateAsync("URI_juridical_form", "juridical"))"
-                         Title="@ConfiguredLink("URI_juridical_form").Error">Новое юридическое лицо</MudMenuItem>
-            <MudMenuItem Disabled="@(!ConfiguredLink("URI_natural_form").Available)" OnClick="@(() => CreateAsync("URI_natural_form", "natural"))"
-                         Title="@ConfiguredLink("URI_natural_form").Error">Новое физическое лицо</MudMenuItem>
-            <MudMenuItem OnClick="SearchAsync">Поиск лица</MudMenuItem>
-            <MudMenuItem Disabled="@(_archive is null || _archive.Uncertain || _documentAction is not null)"
-                         OnClick="OpenArchiveAsync">Документы</MudMenuItem>
-            <MudMenuItem OnClick="PrintAsync">Печать</MudMenuItem>
-            @if (_businessProject)
+    <ClayNavigationMenu Items="@DossierMenu()" Options="_menuOptions" ShowFormActions="@(LayoutActions is not null)">
+        <AdditionalContent>
+            @if (_access is not null && PersonAccessPolicy.CanCheckPerson(_access.Level))
             {
-                <MudMenuItem Disabled="@(_documentAction is not null || RequisitesAddress is null)"
-                             OnClick="PrintRequisitesAsync">Реквизиты</MudMenuItem>
+                <span class="persons-verified">
+                    <ClayButton Icon="@Icons.Material.Filled.Verified" Text="@(_access.Verified ? "Снять проверку" : "Проверить лицо")"
+                                Disabled="_verificationPending" OnClick="ToggleVerificationAsync" />
+                    @(_access.Verified ? "Проверено" : "Не проверено")
+                </span>
             }
-            @if (_access is not null && PersonAccessPolicy.CanDeletePerson(_access.Level, _access.Verified))
-            {
-                <MudMenuItem OnClick="OpenDeleteAsync">Удалить</MudMenuItem>
-            }
-        </ClayMenu>
-        @if (_access is not null && PersonAccessPolicy.CanCheckPerson(_access.Level))
-        {
-            <ClayButton Icon="@Icons.Material.Filled.Verified" Text="@(_access.Verified ? "Снять проверку" : "Проверить лицо")"
-                        Disabled="_verificationPending" OnClick="ToggleVerificationAsync" />
-        }
-        @if (_items.Count > 0)
-        {
-            <ClayMenu Icon="@Icons.Material.Filled.Add" ButtonOptions="AddMenuOptions">
-                @foreach (var item in _items)
-                {
-                    var link = MenuLink(item);
-                    <MudMenuItem Disabled="@(!link.Available)" Title="@link.Error"
-                                 OnClick="@(() => OpenChangeAsync(item, link))">@Caption(item.CaptionKey, item.Caption)</MudMenuItem>
-                }
-            </ClayMenu>
-        }
-        <ClayMenu Icon="@Icons.Material.Filled.ViewList" ButtonOptions="ViewMenuOptions">
-            <MudMenuItem OnClick="ToggleChangesAsync">@(_showChanges ? "✓ " : "")Изменил</MudMenuItem>
-            <MudMenuItem OnClick="@(() => HistoryAsync(1))">@(_dateOld == 1 ? "✓ " : "")Показать недействующие реквизиты</MudMenuItem>
-            <MudMenuItem OnClick="@(() => HistoryAsync(2))">@(_dateOld == 2 ? "✓ " : "")Показать недействующие реквизиты, склады и счета</MudMenuItem>
-        </ClayMenu>
-    </ClayToolbar>
+        </AdditionalContent>
+    </ClayNavigationMenu>
 }
 @if (_menuError is not null)
 {
@@ -96,13 +67,29 @@ else
     @foreach (var state in _states)
     {
         var definition = state.Data.Definition;
+        var splitLinks = definition.ViewName == "LinksEmpls" && _states.Count(item =>
+            item.Data.Definition.ViewName == "LinksEmpls" && item.Data.Definition.Id is 11 or 12) > 1;
+        var rows = splitLinks ? state.Data.Rows.Where(row => row.TabId == definition.Id).ToArray() : state.Data.Rows;
+        if (state.Available && state.Error is null && rows.Count == 0) continue;
         var caption = Caption(definition.CaptionKey, definition.Caption);
-        if (state.Data.Rows.Count == 0 && definition.ViewName is "Info" or "Props") continue;
-        <div data-section-id="@definition.Id" data-print-hidden="@(!state.Available ? "true" : "false")">
+        <div class="persons-section" data-section-id="@definition.Id" data-print-hidden="@(!state.Available ? "true" : "false")">
             <ClayFilterSection Options="new() { Label = caption }">
                 <Header>
                     <div class="clay-filter-section__header-command">
-                        <span>@caption</span>
+                        @{ var editPerson = PersonEditor(state); }
+                        <button type="button" class="persons-section-title" aria-label="Показать или скрыть раздел" title="@caption" aria-expanded="@(state.Expanded ? "true" : "false")"
+                                @onclick="@(() => Toggle(definition.Id))">
+                            <MudIcon Icon="@(state.Expanded ? Icons.Material.Filled.ArrowDropDown : Icons.Material.Filled.ArrowRight)" Size="Size.Small" />
+                            @if (editPerson is null) { @caption }
+                        </button>
+                        @if (editPerson is not null)
+                        {
+                            <button type="button" class="persons-section-title" aria-label="Изменить данные лица"
+                                    title="Изменить данные лица" disabled="@state.Loading" @onclick="() => EditPersonAsync(state)">
+                                @caption
+                                <MudIcon Icon="@Icons.Material.Filled.Edit" Size="Size.Small" />
+                            </button>
+                        }
                         <span>
                             @if (ShowMainMenu && PersonTypeWriteData.AllowsEditor(definition))
                             {
@@ -118,8 +105,6 @@ else
                             }
                             <ClayButton Icon="@Icons.Material.Filled.Refresh" Text="Обновить раздел"
                                         Disabled="state.Loading" OnClick="@(() => RefreshAsync(definition.Id))" />
-                            <ClayButton Icon="@(state.Expanded ? Icons.Material.Filled.ExpandLess : Icons.Material.Filled.ExpandMore)"
-                                        Text="Показать или скрыть раздел" OnClick="@(() => Toggle(definition.Id))" />
                         </span>
                     </div>
                 </Header>
@@ -142,31 +127,27 @@ else
                         {
                             <MudAlert Severity="Severity.Info">Неподдерживаемое представление: @definition.ViewName</MudAlert>
                         }
-                        else if (state.Data.Rows.Count == 0 && definition.ViewName != "Contacts")
-                        {
-                            <span>Нет данных.</span>
-                        }
                         else if (definition.ViewName == "Info")
                         {
                             var first = true;
                             @foreach (var row in state.Data.Rows)
                             {
-                                <div>
+                                <div class="persons-row">
                                     @if (first)
                                     {
-                                        <MudText Typo="Typo.subtitle1">@DisplayText(row.Field)</MudText>
+                                        <MudText Class="persons-name" Typo="Typo.subtitle1">@DisplayText(row.Field)</MudText>
                                     }
                                     else
                                     {
                                         @if (!string.IsNullOrWhiteSpace(row.Caption))
                                         {
-                                            <MudText Typo="Typo.body2">@LocalizedInfoCaption(row):</MudText>
+                                            <MudText Class="persons-caption" Typo="Typo.body2">@LocalizedInfoCaption(row):</MudText>
                                         }
-                                        <MudText Typo="Typo.body1">@DisplayText(row.Field)</MudText>
+                                        <MudText Class="persons-value" Typo="Typo.body1">@DisplayText(row.Field)</MudText>
                                     }
                                     @if (first && _showChanges && (row.ChangedByName is not null || row.ChangedAt.HasValue))
                                     {
-                                        <MudText Typo="Typo.body2">Изменил: @row.ChangedByName <ClayLocalTime Value="row.ChangedAt" /></MudText>
+                                        <MudText Class="persons-changed" Typo="Typo.body2">Изменил: @row.ChangedByName <ClayLocalTime Value="row.ChangedAt" /></MudText>
                                     }
                                 </div>
                                 first = false;
@@ -180,7 +161,7 @@ else
                                 if (!firstGroup) { <hr /> }
                                 @foreach (var row in group)
                                 {
-                                    <div>
+                                    <div class="persons-row">
                                         @if (row.Caption == "Дата@")
                                         {
                                             <ClayButton Icon="@Icons.Material.Filled.Edit" Text="Изменить выбранную версию"
@@ -188,16 +169,16 @@ else
                                             <MudText Typo="Typo.body1"><i>@CardDate(row.Field)</i></MudText>
                                             @if (_showChanges && (row.ChangedByName is not null || row.ChangedAt.HasValue))
                                             {
-                                                <MudText Typo="Typo.body2">Изменил: @row.ChangedByName <ClayLocalTime Value="row.ChangedAt" /></MudText>
+                                                <MudText Class="persons-changed" Typo="Typo.body2">Изменил: @row.ChangedByName <ClayLocalTime Value="row.ChangedAt" /></MudText>
                                             }
                                         }
                                         else
                                         {
                                             @if (!string.IsNullOrWhiteSpace(row.Caption))
                                             {
-                                                <MudText Typo="Typo.body2">@row.Caption:</MudText>
+                                                <MudText Class="persons-caption" Typo="Typo.body2">@(row.Caption.Trim().Equals("Short Name", StringComparison.OrdinalIgnoreCase) ? "Краткое международное название" : row.Caption):</MudText>
                                             }
-                                            <MudText Typo="Typo.body1">@DisplayText(row.Field)</MudText>
+                                            <MudText Class="persons-value" Typo="Typo.body1">@DisplayText(row.Field)</MudText>
                                         }
                                     </div>
                                 }
@@ -206,15 +187,12 @@ else
                         }
                         else if (definition.ViewName is "Links" or "LinksEmpls")
                         {
-                            var splitLinkedTabs = definition.ViewName == "LinksEmpls" && _states.Count(item =>
-                                item.Data.Definition.ViewName == "LinksEmpls" && item.Data.Definition.Id is 11 or 12) > 1;
-                            IEnumerable<PersonDossierContextRow> linkedRows = state.Data.Rows
-                                .Where(row => !splitLinkedTabs || row.TabId == definition.Id);
+                            IEnumerable<PersonDossierContextRow> linkedRows = rows;
                             if (definition.ViewName == "LinksEmpls")
                                 linkedRows = linkedRows.OrderBy(row => DisplayText(row.LinkText) + DisplayText(row.Field), StringComparer.OrdinalIgnoreCase);
                             @foreach (var row in linkedRows)
                             {
-                                <div>
+                                <div class="persons-row">
                                     <ClayButton Icon="@Icons.Material.Filled.Edit" Text="Изменить связь"
                                                 Disabled="!state.Available" OnClick="@(() => EditCurrentRowAsync(state, definition, row))" />
                                     @if (row.Link > 0 && !string.IsNullOrWhiteSpace(row.LinkText))
@@ -234,23 +212,24 @@ else
                                     }
                                     @if (_showChanges && (row.ChangedByName is not null || row.ChangedAt.HasValue))
                                     {
-                                        <MudText Typo="Typo.body2">Изменил: @row.ChangedByName <ClayLocalTime Value="row.ChangedAt" /></MudText>
+                                        <MudText Class="persons-changed" Typo="Typo.body2">Изменил: @row.ChangedByName <ClayLocalTime Value="row.ChangedAt" /></MudText>
                                     }
                                 </div>
                             }
                         }
                         else if (definition.ViewName == "Contacts")
                         {
-                            <div>
-                                <ClayToolbarButton Options="_actualContact" Disabled="@(state.AccessLevel <= PersonAccessLevel.None || _savingActual)"
-                                                   OnClick="@(() => ConfirmActualAsync(definition))" />
-                                @if (state.Data.ActualContact is null || !state.Data.ActualContact.ChangedBy.HasValue)
+                            <div class="persons-row persons-contact-status">
+                                <button type="button" class="persons-contact-confirm" aria-label="Подтвердить актуальность контактов"
+                                        title="Подтвердить актуальность контактов" disabled="@_savingActual"
+                                        @onclick="() => ConfirmActualAsync(definition)">Актуальность проверена:</button>
+                                @if (state.Data.ActualContact?.ChangedBy is null)
                                 {
-                                    <MudText Inline="true">Актуальность контактов не подтверждалась.</MudText>
+                                    <span>не проверялась</span>
                                 }
                                 else
                                 {
-                                    <MudText Inline="true">Подтвердил: @state.Data.ActualContact.ChangedByName</MudText>
+                                    <span>@state.Data.ActualContact.ChangedByName</span>
                                     <ClayLocalTime Value="state.Data.ActualContact.ChangedAt" />
                                 }
                             </div>
@@ -259,10 +238,10 @@ else
                                 var firstInGroup = true;
                                 @foreach (var row in group)
                                 {
-                                    <div>
+                                    <div class="persons-row">
                                         @if (firstInGroup && !string.IsNullOrWhiteSpace(group.Key))
                                         {
-                                            <MudText Typo="Typo.body2">@group.Key:</MudText>
+                                            <MudText Class="persons-caption" Typo="Typo.body2">@group.Key:</MudText>
                                         }
                                         <ClayButton Icon="@Icons.Material.Filled.Edit" Text="Изменить контакт"
                                                     Disabled="@(!PersonAccessPolicy.CanEditContact(state.AccessLevel, state.Available, row.ChangedBy, CurrentUser.Id) || _savingActual)"
@@ -276,7 +255,7 @@ else
                                         <MudText Inline="true">@DisplayText(row.Field)</MudText>
                                         @if (_showChanges && (row.ChangedByName is not null || row.ChangedAt.HasValue))
                                         {
-                                            <MudText Typo="Typo.body2">Изменил: @row.ChangedByName <ClayLocalTime Value="row.ChangedAt" /></MudText>
+                                            <MudText Class="persons-changed" Typo="Typo.body2">Изменил: @row.ChangedByName <ClayLocalTime Value="row.ChangedAt" /></MudText>
                                         }
                                     </div>
                                     firstInGroup = false;
@@ -287,7 +266,7 @@ else
                         {
                             @foreach (var row in state.Data.Rows.OrderBy(row => DisplayText(row.Field), StringComparer.OrdinalIgnoreCase))
                             {
-                                <div>
+                                <div class="persons-row">
                                     <ClayButton Icon="@Icons.Material.Filled.Flag" Text="@(row.Order == 0 ? "Снять признак Личное" : "Установить признак Личное")"
                                                 Disabled="@(!state.Available || state.AccessLevel < PersonAccessLevel.ResponsibleForPerson || _savingResponsible)"
                                                 OnClick="@(() => SetPersonalAsync(definition, row))" />
@@ -305,7 +284,7 @@ else
                                     }
                                     @if (_showChanges && (row.ChangedByName is not null || row.ChangedAt.HasValue))
                                     {
-                                        <MudText Typo="Typo.body2">Изменил: @row.ChangedByName <ClayLocalTime Value="row.ChangedAt" /></MudText>
+                                        <MudText Class="persons-changed" Typo="Typo.body2">Изменил: @row.ChangedByName <ClayLocalTime Value="row.ChangedAt" /></MudText>
                                     }
                                 </div>
                             }
@@ -316,12 +295,12 @@ else
                                          .OrderBy(group => group.Key, StringComparer.OrdinalIgnoreCase))
                             {
                                 var first = group.First();
-                                <div>
-                                    <MudText Typo="Typo.body2">@group.Key</MudText>
+                                <div class="persons-row">
+                                    <MudText Class="persons-caption" Typo="Typo.body2">@group.Key</MudText>
                                     <MudText Typo="Typo.body1">@string.Join(", ", group.Select(row => DisplayText(row.Field)))</MudText>
                                     @if (_showChanges && (first.ChangedByName is not null || first.ChangedAt.HasValue))
                                     {
-                                        <MudText Typo="Typo.body2">Изменил: @first.ChangedByName <ClayLocalTime Value="first.ChangedAt" /></MudText>
+                                        <MudText Class="persons-changed" Typo="Typo.body2">Изменил: @first.ChangedByName <ClayLocalTime Value="first.ChangedAt" /></MudText>
                                     }
                                 </div>
                             }
@@ -334,10 +313,10 @@ else
                                 var firstInGroup = true;
                                 @foreach (var row in group)
                                 {
-                                    <div>
+                                    <div class="persons-row">
                                         @if (firstInGroup && !string.IsNullOrWhiteSpace(group.Key))
                                         {
-                                            <MudText Typo="Typo.body2">@DisplayText(group.Key)</MudText>
+                                            <MudText Class="persons-caption" Typo="Typo.body2">@DisplayText(group.Key)</MudText>
                                         }
                                         <ClayButton Icon="@Icons.Material.Filled.Edit" Text="@(editor.Available ? "Изменить запись" : editor.Error ?? "Редактор недоступен")"
                                                     Disabled="@(!state.Available || !editor.Available)" OnClick="@(() => EditExternalAsync(definition, row))" />
@@ -355,7 +334,7 @@ else
                                         }
                                         @if (_showChanges && (row.ChangedByName is not null || row.ChangedAt.HasValue))
                                         {
-                                            <MudText Typo="Typo.body2">Изменил: @row.ChangedByName <ClayLocalTime Value="row.ChangedAt" /></MudText>
+                                            <MudText Class="persons-changed" Typo="Typo.body2">Изменил: @row.ChangedByName <ClayLocalTime Value="row.ChangedAt" /></MudText>
                                         }
                                     </div>
                                     firstInGroup = false;
@@ -367,13 +346,13 @@ else
                             var editor = ExternalEditorLink(definition);
                             @foreach (var row in state.Data.Rows)
                             {
-                                <div>
+                                <div class="persons-row">
                                     <ClayButton Icon="@Icons.Material.Filled.Edit" Text="@(editor.Available ? "Изменить запись" : editor.Error ?? "Редактор недоступен")"
                                                 Disabled="@(!state.Available || !editor.Available)" OnClick="@(() => EditExternalAsync(definition, row))" />
                                     <MudText Inline="true">@DisplayText(row.Field)</MudText>
                                     @if (_showChanges && (row.ChangedByName is not null || row.ChangedAt.HasValue))
                                     {
-                                        <MudText Typo="Typo.body2">Изменил: @row.ChangedByName <ClayLocalTime Value="row.ChangedAt" /></MudText>
+                                        <MudText Class="persons-changed" Typo="Typo.body2">Изменил: @row.ChangedByName <ClayLocalTime Value="row.ChangedAt" /></MudText>
                                     }
                                 </div>
                             }
@@ -382,9 +361,9 @@ else
                         {
                             @foreach (var row in state.Data.Rows)
                             {
-                                <div>
-                                    <MudText Typo="Typo.body2">@row.Caption</MudText>
-                                    <MudText Typo="Typo.body1">@DisplayText(row.Field)</MudText>
+                                <div class="persons-row">
+                                    <MudText Class="persons-caption" Typo="Typo.body2">@row.Caption</MudText>
+                                    <MudText Class="persons-value" Typo="Typo.body1">@DisplayText(row.Field)</MudText>
                                     @foreach (var resource in PersonResourceReferenceParser.Read(row.Field))
                                     {
                                         <ClayButton Icon="@Icons.Material.Filled.Link" Text="@($"Открыть ресурс: {resource.Caption}")"
@@ -392,7 +371,7 @@ else
                                     }
                                     @if (_showChanges && (row.ChangedByName is not null || row.ChangedAt.HasValue))
                                     {
-                                        <MudText Typo="Typo.body2">Изменил: @row.ChangedByName <ClayLocalTime Value="row.ChangedAt" /></MudText>
+                                        <MudText Class="persons-changed" Typo="Typo.body2">Изменил: @row.ChangedByName <ClayLocalTime Value="row.ChangedAt" /></MudText>
                                     }
                                 </div>
                             }
@@ -405,10 +384,84 @@ else
 }
 
 @code {
-    private static readonly ClayToolbarButtonOptions PersonMenuOptions = new() { Text = "Лицо" };
-    private static readonly ClayToolbarButtonOptions AddMenuOptions = new() { Text = "Добавить к лицу" };
-    private static readonly ClayToolbarButtonOptions ViewMenuOptions = new() { Text = "Вид" };
-    private static readonly ClayToolbarButtonOptions _actualContact = new() { Text = "Подтвердить актуальность контактов", Icon = Icons.Material.Filled.Check };
+    [CascadingParameter(Name = "EntityFormActions")] private RenderFragment? LayoutActions { get; set; }
+    private readonly ClayNavigationMenuOptions _menuOptions = new() { AriaLabel = "Меню досье" };
+
+    private sealed record MenuState(int Version, IReadOnlyList<PersonMenuItem> Items, bool CanDelete, bool Project,
+        bool Busy, bool Uncertain, bool Russian, bool Changes, int History, SectionState? Types, SectionState? Responsible);
+    private MenuState? _menuState;
+    private IReadOnlyList<ClayNavigationMenuItem> _menuGroups = [];
+    private long _menuIntent;
+
+    private IReadOnlyList<ClayNavigationMenuItem> DossierMenu()
+    {
+        // Даже без строк должен оставаться доступен выбор первых назначений.
+        var types = _states.FirstOrDefault(x => x.Available && x.Error is null && !x.Loading &&
+            x.Data.Rows.Count == 0 && PersonTypeWriteData.AllowsEditor(x.Data.Definition));
+        var responsible = _states.FirstOrDefault(x => x.Available && x.Error is null && !x.Loading &&
+            x.Data.Rows.Count == 0 && x.Data.Definition.ViewName == "ResponsibleEmpls" &&
+            x.AccessLevel >= PersonAccessLevel.ResponsibleForPerson);
+        var state = new MenuState(_version, _items,
+            _access is not null && PersonAccessPolicy.CanDeletePerson(_access.Level, _access.Verified),
+            _businessProject, _documentAction is not null, _archive?.Uncertain == true, CurrentUser.PrefersRussian,
+            _showChanges, _dateOld, types, responsible);
+        // Новый список закрывает открытые панели. Сохраняем его при завершении независимой команды.
+        if (state == _menuState) return _menuGroups;
+        ClayNavigationMenuItem Command(string text, Func<Task> action, string? reason = null, bool? selected = null)
+        {
+            var callback = EventCallback.Factory.Create(this, action);
+            return new()
+            {
+                Text = text, Disabled = reason is not null, Title = reason, IsChecked = selected,
+                OnActivate = () => _disposed || state.Version != _version || !ReferenceEquals(state, _menuState) || !ShowMainMenu || !_readSucceeded
+                    ? Task.CompletedTask : callback.InvokeAsync()
+            };
+        }
+
+        var person = new List<ClayNavigationMenuItem>
+        {
+            Command("Новое юридическое лицо", () => CreateAsync("URI_juridical_form"), ConfiguredLink("URI_juridical_form").Error),
+            Command("Новое физическое лицо", () => CreateAsync("URI_natural_form"), ConfiguredLink("URI_natural_form").Error),
+            Command("Поиск лица", SearchAsync),
+            Command("Документы", OpenArchiveAsync, _archive is null ? "Клиент архива недоступен" :
+                _archive.Uncertain ? "Результат предыдущего вызова неизвестен" : _documentAction is not null ? "Выполняется запрос" : null),
+            Command("Печать", PrintAsync)
+        };
+        if (_businessProject)
+            person.Add(Command("Реквизиты", PrintRequisitesAsync, RequisitesAddress is null ? "Нет адреса печати реквизитов" :
+                _documentAction is not null ? "Выполняется запрос" : null));
+        if (state.CanDelete)
+            person.Add(Command("Удалить", OpenDeleteAsync));
+
+        var groups = new List<ClayNavigationMenuItem> { new() { Text = "Лицо", Children = person } };
+        if (_items.Count > 0 || types is not null || responsible is not null)
+        {
+            var additions = new List<ClayNavigationMenuItem>();
+            foreach (var item in _items)
+            {
+                var link = MenuLink(item);
+                additions.Add(Command(Caption(item.CaptionKey, item.Caption), () => OpenChangeAsync(item, link), link.Error));
+            }
+            if (types is not null)
+                additions.Add(Command("Типы лиц", () => EditTypesAsync(types)));
+            if (responsible is not null)
+                additions.Add(Command("Ответственные сотрудники", () => OpenResponsiblesAsync(responsible.Data.Definition)));
+            groups.Add(new() { Text = "Добавить к лицу", Children = additions });
+        }
+        groups.Add(new()
+        {
+            Text = "Вид",
+            Children =
+            [
+                Command("Изменил", ToggleChangesAsync, selected: _showChanges),
+                Command("Показать недействующие реквизиты", () => HistoryAsync(1), selected: _dateOld == 1),
+                Command("Показать недействующие реквизиты, склады и счета", () => HistoryAsync(2), selected: _dateOld == 2)
+            ]
+        });
+        _menuState = state;
+        return _menuGroups = groups;
+    }
+
     private static readonly HashSet<string> KnownViews = new(StringComparer.Ordinal)
     {
         "DefaultSectionView", "Info", "ResponsibleEmpls", "Contacts", "Props", "PersonTypes",
@@ -478,6 +531,8 @@ else
     [Parameter] public int Clid { get; set; }
     /// <summary>Передавать hideOldVer в поддерживающий его редактор версии реквизитов.</summary>
     [Parameter] public bool HideOldVersion { get; set; }
+    /// <summary>Перечитать досье и заголовок после принятого изменения самого лица.</summary>
+    [Parameter] public EventCallback PersonChanged { get; set; }
     /// <summary>Подтверждённая потеря лица или доступа требует очистки всего досье.</summary>
     [Parameter] public EventCallback<string> Unavailable { get; set; }
     [Inject(Key = "DS_person")] private DbManager Persons { get; set; } = null!;
@@ -943,6 +998,46 @@ else
         return $"С {from:dd.MM.yyyy} До {to.AddDays(-1):dd.MM.yyyy}";
     }
 
+    private string? PersonEditor(SectionState state)
+    {
+        var section = state.Data.Definition;
+        if (!state.Available || section.ViewName != "Info" || state.Data.Rows.Count == 0) return null;
+        return (PersonType, section.ListEditCommand?.Trim().ToLowerInvariant()) switch
+        {
+            (1, "editjuridical") => "Juridical.aspx",
+            (2, "editnatural") => "Natural.aspx",
+            _ => null
+        };
+    }
+
+    private async Task EditPersonAsync(SectionState state)
+    {
+        if (_disposed || !_readSucceeded || !_states.Contains(state) || state.Loading ||
+            PersonEditor(state) is not { } route) return;
+        var id = PersonId;
+        var address = QueryHelpers.AddQueryString(Navigation.ToAbsoluteUri(route).AbsoluteUri, new Dictionary<string, string?>
+        {
+            ["personID"] = id.ToString(), ["sectionId"] = state.Data.Definition.Id.ToString(),
+            ["return"] = "1", ["returnFormat"] = "items",
+            ["clid"] = Clid > 0 ? Clid.ToString() : null, ["hideOldVer"] = HideOldVersion ? "true" : null
+        });
+        _cardOperationVersion++;
+        var operation = ++_editorOperationVersion;
+        bool Current() => !_disposed && _readSucceeded && PersonId == id && operation == _editorOperationVersion &&
+            _states.Contains(state) && PersonEditor(state) == route;
+        var accepted = await OpenAsync(address, (value, token) =>
+        {
+            if (token.IsCancellationRequested || !Current()) return Task.FromResult(ClaySelectReturnDecision.Stale);
+            var choices = PersonDialogResult.ParseSelection(value.GetRawText());
+            return Task.FromResult(choices.Count == 1 && choices[0].Id == id
+                ? ClaySelectReturnDecision.Accepted : ClaySelectReturnDecision.Rejected);
+        });
+        // Дождаться подтверждения канала до пересоздания досье и его заголовка.
+        if (!accepted || !Current()) return;
+        if (PersonChanged.HasDelegate) await PersonChanged.InvokeAsync();
+        else await ReloadAsync();
+    }
+
     private Task EditCurrentRowAsync(SectionState state, PersonDossierSection definition, PersonDossierContextRow row)
     {
         if (_disposed || !_readSucceeded || !_states.Contains(state) || state.Loading || !state.Available ||
@@ -955,30 +1050,24 @@ else
 
     private async Task EditPropsAsync(PersonDossierSection definition, PersonDossierContextRow row)
     {
-        var link = definition.ViewName switch
+        // Параметры меню добавления задают стороны новой связи. При правке достаточно ключа строки.
+        var route = definition.ViewName switch
         {
-            "Props" => new PersonDossierLink(Navigation.ToAbsoluteUri(PersonType == 1 ? "Requisites.aspx" : "Natural.aspx").AbsoluteUri, null),
-            "Contacts" => new PersonDossierLink(QueryHelpers.AddQueryString(
-                Navigation.ToAbsoluteUri("Contact.aspx").AbsoluteUri, "idclient", PersonId.ToString()), null),
-            _ => PersonDossierLinks.Resolve(definition.EditForm ?? definition.FormUrl,
-                definition.UrlParameters, definition.Id, PersonId, PersonType, Config, new Uri(Navigation.BaseUri))
+            "Props" => PersonType == 1 ? "Requisites.aspx" : "Natural.aspx",
+            "Contacts" => "Contact.aspx",
+            "Links" or "LinksEmpls" => "Link.aspx",
+            _ => null
         };
-        if (!link.Available)
+        if (route is null || row.Id <= 0) return;
+        var address = QueryHelpers.AddQueryString(Navigation.ToAbsoluteUri(route).AbsoluteUri, "id", row.Id.ToString());
+        if (definition.ViewName == "Contacts")
+            address = QueryHelpers.AddQueryString(address, "idclient", PersonId.ToString());
+        if (Clid > 0) address = QueryHelpers.AddQueryString(address, "clid", Clid.ToString());
+        if (definition.ViewName == "Props")
         {
-            Snackbar.Add(link.Error ?? "Редактор не настроен.", Severity.Error);
-            return;
-        }
-        var address = QueryHelpers.AddQueryString(link.Address!, "id", row.Id.ToString());
-        if (PersonType == 1 && new Uri(address).AbsolutePath.TrimEnd('/').Split('/').Any(
-            part => part.Equals("Requisites", StringComparison.OrdinalIgnoreCase) || part.Equals("Requisites.aspx", StringComparison.OrdinalIgnoreCase)))
-        {
-            var args = QueryHelpers.ParseQuery(new Uri(address).Query);
-            if (!args.ContainsKey("type")) address = QueryHelpers.AddQueryString(address, "type", "1");
-            if (!args.ContainsKey("personID")) address = QueryHelpers.AddQueryString(address, "personID", PersonId.ToString());
-            else if (args["personID"].ToString() != PersonId.ToString()) return;
-        }
-        if (PersonType == 2 && definition.ViewName == "Props")
             address = QueryHelpers.AddQueryString(address, "personID", PersonId.ToString());
+            if (PersonType == 1) address = QueryHelpers.AddQueryString(address, "type", "1");
+        }
         address = QueryHelpers.AddQueryString(address, "sectionId", definition.Id.ToString());
         if (HideOldVersion) address = QueryHelpers.AddQueryString(address, "hideOldVer", "true");
         address = QueryHelpers.AddQueryString(address, "return", "1");
@@ -1114,7 +1203,8 @@ else
         var id = PersonId;
         var employee = CurrentUser.Id;
         bool Current() => !_disposed && id == PersonId && version == _version && employee == CurrentUser.Id &&
-            CanReadCurrent(definition.Id) && _states.Any(x => !x.Loading && ReferenceEquals(x.Data.Definition, definition));
+            CanReadCurrent(definition.Id) && definition.ViewName == "Contacts" &&
+            _states.Any(x => !x.Loading && x.Error is null && x.Data.Rows.Count > 0 && ReferenceEquals(x.Data.Definition, definition));
         if (_savingActual || !Current()) return;
         _savingActual = true;
         try
@@ -1299,7 +1389,7 @@ else
     }
 
     private PersonDossierLink ConfiguredLink(string key) => string.IsNullOrWhiteSpace(Config[key])
-        ? new(null, $"Не настроен параметр {key}.")
+        ? new(Navigation.ToAbsoluteUri(key == "URI_juridical_form" ? "Juridical.aspx" : "Natural.aspx").AbsoluteUri, null)
         : PersonDossierLinks.Resolve("@" + key["URI_".Length..], "", null, PersonId, PersonType, Config,
             new Uri(Navigation.BaseUri));
     private PersonDossierLink MenuLink(PersonMenuItem item) =>
@@ -1397,7 +1487,7 @@ else
     }
     private async Task HistoryAsync(int mode) => await ChangeHistoryAsync(_dateOld == mode ? 0 : mode);
 
-    private async Task CreateAsync(string key, string kind)
+    private async Task CreateAsync(string key)
     {
         var link = ConfiguredLink(key);
         if (!link.Available || _disposed) return;
@@ -1409,7 +1499,15 @@ else
     private async Task OpenChangeAsync(PersonMenuItem item, PersonDossierLink link)
     {
         if (!link.Available || _disposed) return;
-        if (!await RefreshCurrentUserAsync() || !PersonDossierMenuData.Allows(item, CurrentUser, PersonId))
+        var intent = ++_menuIntent;
+        var owner = _version;
+        var items = _items;
+        var previousEditor = _editorOperationVersion;
+        bool Current() => !_disposed && _readSucceeded && owner == _version && intent == _menuIntent &&
+            previousEditor == _editorOperationVersion && ReferenceEquals(items, _items);
+        var refreshed = await RefreshCurrentUserAsync(isCurrent: Current);
+        if (!Current()) return;
+        if (!refreshed || !PersonDossierMenuData.Allows(item, CurrentUser, PersonId))
         {
             Snackbar.Add("Недостаточно прав для выполнения команды.", Severity.Error);
             return;
@@ -1523,12 +1621,12 @@ else
         return ClaySelectReturnDecision.Accepted;
     }
 
-    private async Task<bool> RefreshCurrentUserAsync(CancellationToken token = default)
+    private async Task<bool> RefreshCurrentUserAsync(CancellationToken token = default, Func<bool>? isCurrent = null)
     {
         var login = (await Auth.GetAuthenticationStateAsync()).User.Identity?.Name;
         var current = await Employee.GetCurrentWithRolesAsync(Users, login,
             token == default ? _lifetime.Token : token);
-        if (current is not { Id: > 0 }) return false;
+        if (current is not { Id: > 0 } || isCurrent?.Invoke() == false) return false;
         CurrentUser = current;
         return true;
     }

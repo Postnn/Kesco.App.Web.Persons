@@ -21,7 +21,6 @@
 
 <PageTitle>Контакт лица</PageTitle>
 <NavigationLock ConfirmExternalNavigation="@(EditorChanged && _savedValue is null)" OnBeforeInternalNavigation="BeforeNavigationAsync" />
-<ClayPageHeader HasMenu="true" Title="Контакт лица" />
 <ClayEntityForm Loading="_busy" LoadingText="Загрузка контакта…">
     <Toolbar>
         <ClayEditorToolbar @key="_operationVersion" Modified="EditorChanged" IsNew="@(_model?.Id == 0)"
@@ -50,55 +49,63 @@
         </ClayEditorToolbar>
     </Toolbar>
     <ChildContent>
-        @if (_error is not null) { <ClayAlert Severity="Severity.Warning" Message="@_error" /> }
-        @if (_ready && _model is not null)
-        {
-            <ClayEditorFocusScope Label="Поля контакта" Ready="_ready" Inert="_busy || !CanWrite || _savedValue is not null || _saveUncertain">
-                <ClayDropDownList TItem="PersonContactType" TValue="int" Items="_types" ValueSelector="@(item => item.Id)"
-                    TextSelector="@(item => item.Name)" Value="@_model.ContactTypeId" ValueChanged="ChangeType" Options="_typeOptions" />
-                <ClaySelect TItem="PersonLinkLookup" TValue="int?" DataSource="_linkSource"
-                    ValueSelector="@(item => (int?)item.Id)" TextSelector="@(item => item.Name)"
-                    Value="@_model.PersonLinkId" ValueChanged="ChangeLink" Options="_linkOptions" />
-                @if (_model.ContactTypeId < 20)
-                {
-                    <ClaySelect TItem="PersonFilterLookup" TValue="int?" DataSource="CountryData"
+        <div class="persons-editor">
+            @if (_error is not null) { <ClayAlert Severity="Severity.Warning" Message="@_error" /> }
+            @if (_ready && _model is not null)
+            {
+                <ClayEditorFocusScope Label="Поля контакта" Ready="_ready" Inert="_busy || !CanWrite || _savedValue is not null || _saveUncertain">
+                    <ClayDropDownList TItem="PersonContactType" TValue="int?" Items="_types" ValueSelector="@(item => (int?)item.Id)"
+                        TextSelector="@(item => item.Name)" Value="@(_model.ContactTypeId > 0 ? (int?)_model.ContactTypeId : null)" ValueChanged="value => ChangeType(value ?? 0)" Options="_typeOptions" />
+                    <ClaySelect TItem="PersonLinkLookup" TValue="int?" DataSource="_linkSource"
                         ValueSelector="@(item => (int?)item.Id)" TextSelector="@(item => item.Name)"
-                        Value="@_model.CountryId" ValueChanged="value => ChangeInput(item => item.CountryId = value)" Options="_countryOptions" />
-                    <ClayTextBox Value="@_model.Zip" ValueChanged="value => ChangeInput(item => item.Zip = value)" Options="_zip" />
-                    <ClayTextBox Value="@_model.Region" ValueChanged="value => ChangeInput(item => item.Region = value)" Options="_region" />
-                    <ClayTextBox Value="@_model.CityName" ValueChanged="value => ChangeInput(item => item.CityName = value)" Options="_city" />
-                    <ClayTextBox Value="@_model.CityNameRus" ValueChanged="value => ChangeInput(item => item.CityNameRus = value)" Options="_cityRus" />
-                    <ClayTextBox Value="@_model.Address" ValueChanged="value => ChangeInput(item => item.Address = value)" Options="_address" />
-                }
-                else if (_model.ContactTypeId < 40)
-                {
-                    <ClayTextBox Value="@_model.CountryPhoneCode" ValueChanged="value => ChangeInput(item => item.CountryPhoneCode = value)" Options="_countryPhone" />
-                    <ClayButton Icon="@Icons.Material.Filled.Search" Text="Выбрать код страны"
-                                Disabled="@(!CanChooseArea)" OnClick="@(() => ChooseAreaAsync(false))" />
-                    <ClayTextBox Value="@_model.CityPhoneCode" ValueChanged="value => ChangeInput(item => item.CityPhoneCode = value)" Options="_cityPhone" />
-                    <ClayButton Icon="@Icons.Material.Filled.Search" Text="Выбрать код города"
-                                Disabled="@(!CanChooseArea)" OnClick="@(() => ChooseAreaAsync(true))" />
-                    <ClayTextBox Value="@_model.PhoneNumber" ValueChanged="value => ChangeInput(item => item.PhoneNumber = value)" Options="_phone" />
-                    <ClayTextBox Value="@_model.PhoneNumberAdd" ValueChanged="value => ChangeInput(item => item.PhoneNumberAdd = value)" Options="_extension" />
-                    <ClayTextBox Value="@_model.PhoneNumberCorporative" ValueChanged="value => ChangeInput(item => item.PhoneNumberCorporative = value)" Options="_corporative" />
-                    @if (!string.IsNullOrEmpty(_direction))
+                        Value="@_model.PersonLinkId" ValueChanged="ChangeLink" Options="_linkOptions" />
+                    @if (_model.ContactTypeId < 20)
                     {
-                        <MudText Typo="Typo.body2">@_direction</MudText>
+                        <ClaySelect TItem="PersonFilterLookup" TValue="int?" DataSource="CountryData"
+                            ValueSelector="@(item => (int?)item.Id)" TextSelector="@(item => item.Name)"
+                            Value="@_model.CountryId" ValueChanged="value => ChangeInput(item => item.CountryId = value)" Options="_countryOptions" />
+                        <ClayTextBox Value="@_model.Zip" ValueChanged="value => ChangeInput(item => item.Zip = value)" Options="_zip" />
+                        <ClayTextBox Value="@_model.Region" ValueChanged="value => ChangeInput(item => item.Region = value)" Options="_region" />
+                        <ClayTextBox Value="@_model.CityName" ValueChanged="value => ChangeInput(item => item.CityName = value)" Options="_city" />
+                        <ClayTextBox Value="@_model.CityNameRus" ValueChanged="value => ChangeInput(item => item.CityNameRus = value)" Options="_cityRus" />
+                        <ClayTextBox Value="@_model.Address" ValueChanged="value => ChangeInput(item => item.Address = value)" Options="_address" />
                     }
-                }
-                else if (_model.ContactTypeId < 54)
-                {
-                    <ClayTextBox Value="@_model.ContactText" ValueChanged="value => ChangeInput(item => item.ContactText = value)" Options="_contactText" />
-                }
-                else
-                {
-                    <ClayTextBox Value="@_model.OtherContact" ValueChanged="value => ChangeInput(item => item.OtherContact = value)" Options="_other" />
-                }
-                <ClayTextArea Value="@_model.Comment" ValueChanged="value => ChangeInput(item => item.Comment = value)" Options="_comment" />
-                <ClayButton Icon="@Icons.Material.Filled.Refresh" Text="Обновить текст контакта" OnClick="PreviewAsync" />
-                <MudText Typo="Typo.body1" title="@_model.ContactText">@_model.ContactText</MudText>
-            </ClayEditorFocusScope>
-        }
+                    else if (_model.ContactTypeId < 40)
+                    {
+                        <div class="persons-lookup">
+                            <ClayTextBox Value="@_model.CountryPhoneCode" ValueChanged="value => ChangeInput(item => item.CountryPhoneCode = value)" Options="_countryPhone" />
+                            <ClayButton Icon="@Icons.Material.Filled.Search" Text="Выбрать код страны"
+                                        Disabled="@(!CanChooseArea)" OnClick="@(() => ChooseAreaAsync(false))" />
+                        </div>
+                        <div class="persons-lookup">
+                            <ClayTextBox Value="@_model.CityPhoneCode" ValueChanged="value => ChangeInput(item => item.CityPhoneCode = value)" Options="_cityPhone" />
+                            <ClayButton Icon="@Icons.Material.Filled.Search" Text="Выбрать код города"
+                                        Disabled="@(!CanChooseArea)" OnClick="@(() => ChooseAreaAsync(true))" />
+                        </div>
+                        <ClayTextBox Value="@_model.PhoneNumber" ValueChanged="value => ChangeInput(item => item.PhoneNumber = value)" Options="_phone" />
+                        <ClayTextBox Value="@_model.PhoneNumberAdd" ValueChanged="value => ChangeInput(item => item.PhoneNumberAdd = value)" Options="_extension" />
+                        <ClayTextBox Value="@_model.PhoneNumberCorporative" ValueChanged="value => ChangeInput(item => item.PhoneNumberCorporative = value)" Options="_corporative" />
+                        @if (!string.IsNullOrEmpty(_direction))
+                        {
+                            <MudText Typo="Typo.body2">@_direction</MudText>
+                        }
+                    }
+                    else if (_model.ContactTypeId < 54)
+                    {
+                        <ClayTextBox Value="@_model.ContactText" ValueChanged="value => ChangeInput(item => item.ContactText = value)" Options="_contactText" />
+                    }
+                    else
+                    {
+                        <ClayTextBox Value="@_model.OtherContact" ValueChanged="value => ChangeInput(item => item.OtherContact = value)" Options="_other" />
+                    }
+                    <ClayTextArea Value="@_model.Comment" ValueChanged="value => ChangeInput(item => item.Comment = value)" Options="_comment" />
+                    <div class="persons-preview">
+                        <ClayButton Icon="@Icons.Material.Filled.Refresh" Text="Обновить текст контакта" OnClick="PreviewAsync" />
+                        <span>@_model.ContactText</span>
+                    </div>
+                </ClayEditorFocusScope>
+            }
+        </div>
     </ChildContent>
 </ClayEntityForm>
 
@@ -179,22 +186,22 @@
     private readonly CancellationTokenSource _lifetime = new();
     private CancellationTokenSource _operationLifetime = new();
     private readonly ClayToolbarButtonOptions _delete = new() { Text = "Удалить", Icon = Icons.Material.Filled.Delete, Color = Color.Error };
-    private readonly ClayDropDownListOptions _typeOptions = new() { Label = "Тип контакта", Required = true };
-    private readonly ClaySelectOptions _linkOptions = new() { Label = "Связь (пусто — прямой контакт)" };
-    private readonly ClaySelectOptions _countryOptions = new() { Label = "Страна" };
-    private readonly ClayTextBoxOptions _zip = new() { Label = "Индекс", MaxLength = 6, Immediate = true };
-    private readonly ClayTextBoxOptions _region = new() { Label = "Регион", MaxLength = 50, Immediate = true };
-    private readonly ClayTextBoxOptions _city = new() { Label = "Город", MaxLength = 50, Immediate = true };
-    private readonly ClayTextBoxOptions _cityRus = new() { Label = "Город на русском", MaxLength = 50, Immediate = true };
-    private readonly ClayTextBoxOptions _address = new() { Label = "Адрес", MaxLength = 300, Immediate = true };
-    private readonly ClayTextBoxOptions _countryPhone = new() { Label = "Код страны", MaxLength = 6, Immediate = true };
-    private readonly ClayTextBoxOptions _cityPhone = new() { Label = "Код города", MaxLength = 6, Immediate = true };
-    private readonly ClayTextBoxOptions _phone = new() { Label = "Номер", MaxLength = 40, Immediate = true };
-    private readonly ClayTextBoxOptions _extension = new() { Label = "Добавочный", MaxLength = 10, Immediate = true };
-    private readonly ClayTextBoxOptions _corporative = new() { Label = "Корпоративный номер", MaxLength = 6, ReadOnly = true };
-    private readonly ClayTextBoxOptions _contactText = new() { Label = "Текст контакта", MaxLength = 300, Immediate = true };
-    private readonly ClayTextBoxOptions _other = new() { Label = "Другой контакт", MaxLength = 120, Immediate = true };
-    private readonly ClayTextAreaOptions _comment = new() { Label = "Примечание", MaxLength = 300, Lines = 2, Immediate = true };
+    private readonly ClayDropDownListOptions _typeOptions = new() { LabelPlacement = ClayLabelPlacement.Left, Label = "Тип контакта", Placeholder = "Выберите тип контакта", Required = true };
+    private readonly ClaySelectOptions _linkOptions = new() { LabelPlacement = ClayLabelPlacement.Left, Label = "Связь (пусто — прямой контакт)" };
+    private readonly ClaySelectOptions _countryOptions = new() { LabelPlacement = ClayLabelPlacement.Left, Label = "Страна" };
+    private readonly ClayTextBoxOptions _zip = new() { LabelPlacement = ClayLabelPlacement.Left, Label = "Индекс", MaxLength = 6, Immediate = true };
+    private readonly ClayTextBoxOptions _region = new() { LabelPlacement = ClayLabelPlacement.Left, Label = "Регион", MaxLength = 50, Immediate = true };
+    private readonly ClayTextBoxOptions _city = new() { LabelPlacement = ClayLabelPlacement.Left, Label = "Город", MaxLength = 50, Immediate = true };
+    private readonly ClayTextBoxOptions _cityRus = new() { LabelPlacement = ClayLabelPlacement.Left, Label = "Город на русском", MaxLength = 50, Immediate = true };
+    private readonly ClayTextBoxOptions _address = new() { LabelPlacement = ClayLabelPlacement.Left, Label = "Адрес", MaxLength = 300, Immediate = true };
+    private readonly ClayTextBoxOptions _countryPhone = new() { LabelPlacement = ClayLabelPlacement.Left, Label = "Код страны", MaxLength = 6, Immediate = true };
+    private readonly ClayTextBoxOptions _cityPhone = new() { LabelPlacement = ClayLabelPlacement.Left, Label = "Код города", MaxLength = 6, Immediate = true };
+    private readonly ClayTextBoxOptions _phone = new() { LabelPlacement = ClayLabelPlacement.Left, Label = "Номер", MaxLength = 40, Immediate = true };
+    private readonly ClayTextBoxOptions _extension = new() { LabelPlacement = ClayLabelPlacement.Left, Label = "Добавочный", MaxLength = 10, Immediate = true };
+    private readonly ClayTextBoxOptions _corporative = new() { LabelPlacement = ClayLabelPlacement.Left, Label = "Корпоративный номер", MaxLength = 6, ReadOnly = true };
+    private readonly ClayTextBoxOptions _contactText = new() { LabelPlacement = ClayLabelPlacement.Left, Label = "Текст контакта", MaxLength = 300, Immediate = true };
+    private readonly ClayTextBoxOptions _other = new() { LabelPlacement = ClayLabelPlacement.Left, Label = "Другой контакт", MaxLength = 120, Immediate = true };
+    private readonly ClayTextAreaOptions _comment = new() { LabelPlacement = ClayLabelPlacement.Left, Label = "Примечание", MaxLength = 300, Lines = 2, Immediate = true };
     private PersonContactRequest? _request;
     private PersonContact? _model;
     private IReadOnlyList<PersonContactType> _types = [];

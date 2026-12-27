@@ -1,23 +1,25 @@
 @using Clayzor.Lib.Entities.PersonTypes
 <MudDialog>
     <DialogContent>
-        @if (Options.Count == 0)
-        {
-            <MudAlert Severity="Severity.Warning">Доступных типов лиц нет.</MudAlert>
-        }
-        @foreach (var group in Options.GroupBy(x => x.ThemeId).OrderBy(g => g.First().ThemeName, StringComparer.OrdinalIgnoreCase))
-        {
-            <MudText Typo="Typo.subtitle2">@group.First().ThemeName</MudText>
-            @foreach (var item in group.OrderBy(x => x.CatalogName, StringComparer.OrdinalIgnoreCase))
+        <div class="persons-dialog">
+            @if (Options.Count == 0)
             {
-                <ClayCheckbox @key="item.Id" Label="@item.CatalogName" State="_checked.Contains(item.Id)"
-                              StateChanged="v => Select(item.Id, v == true)" />
+                <MudAlert Severity="Severity.Warning">Доступных типов лиц нет.</MudAlert>
             }
-        }
-        @if (!Complete)
-        {
-            <MudAlert Severity="Severity.Warning">Выберите хотя бы один доступный каталог для каждой обязательной темы.</MudAlert>
-        }
+            @foreach (var group in Options.GroupBy(x => x.ThemeId).OrderBy(g => g.First().ThemeName, StringComparer.OrdinalIgnoreCase))
+            {
+                <MudText Class="persons-group" Typo="Typo.subtitle2">@group.First().ThemeName</MudText>
+                @foreach (var item in group.OrderBy(x => x.CatalogName, StringComparer.OrdinalIgnoreCase))
+                {
+                    <ClayCheckbox @key="item.Id" Label="@item.CatalogName" State="_checked.Contains(item.Id)"
+                                  StateChanged="v => Select(item.Id, v == true)" />
+                }
+            }
+            @if (!Complete)
+            {
+                <MudAlert Severity="Severity.Warning">Выберите хотя бы один доступный каталог для каждой обязательной темы.</MudAlert>
+            }
+        </div>
     </DialogContent>
     <DialogActions>
         <ClayToolbarButton Options="_ok" Disabled="@(!Complete)" OnClick="Accept" />

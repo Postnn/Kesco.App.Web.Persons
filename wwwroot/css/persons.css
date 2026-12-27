@@ -1,0 +1,156 @@
+/* Разметка карточек Persons. Размеры контролов и плотность задаёт Clayzor. */
+.persons-editor, .persons-requisites, .persons-dialog {
+    --clay-field-label-width: 19em;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.persons-editor, .persons-requisites {
+    max-width: 68em;
+    container-type: inline-size;
+}
+
+:is(.persons-editor, .persons-requisites) [data-clay-edit-scope] {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--clay-form-row-gap);
+}
+
+:is(.persons-editor, .persons-requisites, .persons-dialog) .clay-field-label {
+    color: var(--mud-palette-text-secondary);
+    white-space: normal;
+    overflow: visible;
+    overflow-wrap: anywhere;
+}
+
+.persons-lookup, .persons-name-pair, .persons-period, .persons-comparison {
+    display: grid;
+    align-items: center;
+    gap: var(--clay-form-row-gap) var(--clay-field-label-gap);
+    min-width: 0;
+}
+
+.persons-lookup { grid-template-columns: minmax(0, 1fr) auto; }
+.persons-name-pair { grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); }
+.persons-name-pair .clay-field { --clay-field-label-width: 12em; align-items: center; }
+.persons-period { grid-template-columns: repeat(2, minmax(0, 14em)); }
+.persons-period:has(.persons-period-label) {
+    grid-template-columns: var(--clay-field-label-width) repeat(2, max-content minmax(0, 13em));
+}
+.persons-period label, .persons-birthday label, .persons-period-label { color: var(--mud-palette-text-secondary); }
+.persons-period > *, .persons-name-pair > * { min-width: 0; }
+.persons-birthday {
+    display: grid;
+    grid-template-columns: var(--clay-field-label-width) minmax(0, 14em);
+    gap: var(--clay-field-label-gap);
+    align-items: center;
+}
+.persons-nested {
+    margin-block: var(--clay-form-row-gap);
+    padding-block: var(--clay-form-row-gap);
+    border-block: 1px solid var(--mud-palette-lines-default);
+    min-width: 0;
+}
+
+.persons-local-actions, .persons-preview, .persons-identity dl, .persons-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--clay-form-row-gap) .65em;
+}
+
+.persons-local-actions, .persons-preview, .persons-note {
+    padding-block: .6em;
+    color: var(--mud-palette-text-secondary);
+}
+.persons-comparison {
+    grid-template-columns: var(--clay-field-label-width) repeat(2, minmax(0, 1fr));
+    border-bottom: 1px solid var(--mud-palette-lines-default);
+    padding-block: .5em;
+}
+.persons-dialog .persons-group {
+    padding: .35em .6em;
+    margin-block: .5em;
+    background: var(--mud-palette-background-gray);
+}
+.persons-dialog [data-preview] iframe {
+    display: block;
+    border: 1px solid var(--mud-palette-lines-default);
+    margin-block: .5em;
+    max-height: 32vh;
+}
+
+@container (max-width: 50em) {
+    .persons-name-pair { grid-template-columns: minmax(0, 1fr) auto; }
+    .persons-name-pair .clay-field { --clay-field-label-width: 19em; }
+    .persons-name-pair > :last-child { grid-column: 1 / -1; }
+}
+@container (max-width: 44em) {
+    .persons-period:has(.persons-period-label) { grid-template-columns: repeat(2, max-content minmax(0, 1fr)); }
+    .persons-birthday { grid-template-columns: auto minmax(0, 14em); }
+    .persons-period-label { grid-column: 1 / -1; }
+    .persons-comparison { grid-template-columns: minmax(0, 1fr); }
+    :is(.persons-editor, .persons-requisites) .clay-field--left { grid-template-columns: minmax(0, 1fr); }
+}
+@container (max-width: 30em) {
+    .persons-period, .persons-birthday { grid-template-columns: minmax(0, 1fr); }
+    .persons-period:has(.persons-period-label) { grid-template-columns: auto minmax(0, 1fr); }
+}
+
+/* Досье */
+.persons-identity dl { margin: 0 0 .45em; }
+.persons-identity dt, .persons-caption, .persons-changed {
+    color: var(--mud-palette-text-secondary);
+}
+.persons-identity dd { margin: 0 1em 0 0; overflow-wrap: anywhere; }
+.persons-row .persons-name { font-weight: 600; }
+.persons-verified { display: inline-flex; align-items: center; gap: .3em; margin-inline-start: auto; }
+.persons-section { margin-top: max(.45em, var(--clay-form-row-gap)); }
+.persons-section .clay-filter-section { border: 0; }
+.persons-section .clay-filter-section__header {
+    padding: .16em .4em;
+    border-block: 1px solid var(--mud-palette-lines-default);
+}
+.persons-section-title {
+    display: inline-flex;
+    align-items: center;
+    gap: .3em;
+    cursor: pointer;
+    font: inherit;
+    color: inherit;
+    text-align: start;
+    overflow-wrap: anywhere;
+}
+.persons-section-title:hover { color: var(--mud-palette-primary); }
+.persons-section-title:focus-visible { outline: 2px solid var(--mud-palette-primary); }
+.persons-section .clay-filter-section__header-command > span { display: inline-flex; }
+.persons-section .clay-filter-section__body { padding: .35em .7em .5em 2em; }
+.persons-section:has([aria-expanded="false"].persons-section-title) .clay-filter-section__body { display: none; }
+.persons-row { min-height: 1.55em; overflow-wrap: anywhere; }
+.persons-row > * { min-width: 0; }
+.persons-contact-confirm {
+    padding: 0;
+    font: inherit;
+    color: var(--mud-palette-primary);
+    cursor: pointer;
+}
+.persons-contact-confirm:hover { text-decoration: underline; }
+.persons-contact-confirm:disabled { color: var(--mud-palette-text-disabled); cursor: default; }
+.persons-contact-confirm:focus-visible { outline: 2px solid var(--mud-palette-primary); }
+.persons-receivable { display: flex; align-items: center; gap: .3em; color: var(--mud-palette-secondary); }
+.persons-row .persons-caption { flex: 0 0 15em; }
+.persons-row .persons-value { flex: 1 1 14em; }
+.persons-row .persons-changed { margin-inline-start: auto; }
+.persons-section hr { border: 0; border-top: 1px solid var(--mud-palette-lines-default); margin-block: .5em; }
+@media (max-width: 600px) {
+    .persons-section .clay-filter-section__body { padding-inline: .5em; }
+    .persons-row .persons-caption { flex-basis: 100%; }
+    .persons-row { row-gap: 0; margin-bottom: .35em; }
+    .persons-verified { margin-inline-start: 0; }
+    .persons-section .clay-filter-section__header-command { flex-wrap: wrap; gap: .3em; }
+    .persons-dialog .clay-field--left { grid-template-columns: minmax(0, 1fr); }
+}
+@media print {
+    .persons-section-title { display: inline-flex !important; }
+    .persons-row { break-inside: avoid; }
+}

@@ -24,7 +24,6 @@
 
 <PageTitle>@Title</PageTitle>
 <NavigationLock ConfirmExternalNavigation="@(EditorChanged && _savedResult is null)" OnBeforeInternalNavigation="BeforeNavigationAsync" />
-<ClayPageHeader HasMenu="true" Title="@Title" />
 <ClayEntityForm Loading="_busy" LoadingText="Загрузка юридического лица…">
     <Toolbar>
         <ClayEditorToolbar @key="_operationVersion" Modified="EditorChanged" IsNew="@(Creating)"
@@ -41,69 +40,71 @@
         </ClayEditorToolbar>
     </Toolbar>
     <ChildContent>
-        @if (_error is not null) { <ClayAlert Severity="Severity.Warning" Message="@_error" /> }
-        @if (_ready && _card is not null)
-        {
-            <ClayEditorFocusScope Label="Поля юридического лица" Ready="_ready" Inert="_busy || !CanWrite || _saveUncertain || _savedResult is not null">
-                <ClayTextBox Value="@_card.Кличка" ValueChanged="value => _card.Кличка = value" Options="_nickname" />
-                <ClaySelect TItem="PersonFilterLookup" TValue="int?" DataSource="CountryData"
-                    ValueSelector="@(item => (int?)item.Id)" TextSelector="@(item => item.Name)"
-                    Value="@_card.КодТерритории" ValueChanged="ChangeCountry" Options="_country" />
-                @if (CanSelectProject)
-                {
-                    <ClaySelect TItem="PersonFilterLookup" TValue="int?" DataSource="ProjectData"
+        <div class="persons-editor">
+            @if (_error is not null) { <ClayAlert Severity="Severity.Warning" Message="@_error" /> }
+            @if (_ready && _card is not null)
+            {
+                <ClayEditorFocusScope Label="Поля юридического лица" Ready="_ready" Inert="_busy || !CanWrite || _saveUncertain || _savedResult is not null">
+                    <ClayTextBox Value="@_card.Кличка" ValueChanged="value => _card.Кличка = value" Options="_nickname" />
+                    <ClaySelect TItem="PersonFilterLookup" TValue="int?" DataSource="CountryData"
                         ValueSelector="@(item => (int?)item.Id)" TextSelector="@(item => item.Name)"
-                        Value="@_card.КодБизнесПроекта" ValueChanged="value => _card.КодБизнесПроекта = value" Options="_project" />
-                }
-                <ClayCheckbox State="_card.ГосОрганизация != 0" StateChanged="value => _card.ГосОрганизация = value == true ? 1 : 0" Label="Государственная организация" />
-                <ClayTextBox Value="@_card.ИНН" ValueChanged="value => _card.ИНН = value" Options="_inn" />
-                <ClayTextBox Value="@_card.ОГРН" ValueChanged="value => _card.ОГРН = value" Options="_ogrn" />
-                <ClayTextBox Value="@_card.ОКПО" ValueChanged="value => _card.ОКПО = value" Options="_okpo" />
-                <ClayCheckbox State="_bankMode" StateChanged="@(value => ChangeBankMode(value == true))" Label="Банк" />
-                @if (_bankMode)
-                {
-                    <div class="d-flex align-end gap-2">
-                        <ClayTextBox Value="@_card.БИК" ValueChanged="value => _card.БИК = value" Options="_bik" />
-                        <ClayButton Icon="@Icons.Material.Filled.Search" Text="Выбрать банк" Disabled="_busy || !_bankMode" OnClick="OpenBankAsync" />
-                    </div>
-                    <ClayTextBox Value="@_card.SWIFT" ValueChanged="value => _card.SWIFT = value" Options="_swift" />
-                    <ClayTextBox Value="@_card.КорСчет" ValueChanged="value => _card.КорСчет = value" Options="_account" />
-                    <ClayTextBox Value="@_card.БИКРКЦ" ValueChanged="value => _card.БИКРКЦ = value" Options="_rkc" />
-                }
-                <ClayTextArea Value="@_card.Примечание" ValueChanged="value => _card.Примечание = value" Options="_comment" />
-                <ClayCheckbox State="_card.Проверено" ReadOnly="true" Label="Проверено" />
-                @if (Creating)
-                {
-                    <MudButton @ref="_requisitesButton" aria-label="Перейти к реквизитам"
-                               StartIcon="@Icons.Material.Filled.Edit" OnClick="FocusRequisitesAsync">Реквизиты</MudButton>
-                    <CascadingValue Name="EntityFormActions" Value="@EmptyActions" IsFixed="true">
-                        <Requisites @ref="_nested" @key="_requisitesReset" Embedded="true" InitialCard="_card" ContextVersion="_requisitesVersion"
-                                AvailableForms="_forms" OnAccepted="ApplyRequisites" OnCanceled="ResetRequisites" OnDraftChanged="RequisitesChanged" />
-                    </CascadingValue>
-                    <ClayField Options="_typesField">
-                        <div>
-                            <ClayButton Icon="@Icons.Material.Filled.Add" Text="Добавить типы лиц" OnClick="OpenTypesAsync" />
-                            @foreach (var item in Types.Current)
-                            {
-                                <div><ClayButton Icon="@Icons.Material.Filled.Remove" Text="Удалить тип" OnClick="@(() => Types.Remove(item.Id))" /><span>@item.CatalogName / @item.ThemeName</span></div>
-                            }
+                        Value="@_card.КодТерритории" ValueChanged="ChangeCountry" Options="_country" />
+                    @if (CanSelectProject)
+                    {
+                        <ClaySelect TItem="PersonFilterLookup" TValue="int?" DataSource="ProjectData"
+                            ValueSelector="@(item => (int?)item.Id)" TextSelector="@(item => item.Name)"
+                            Value="@_card.КодБизнесПроекта" ValueChanged="value => _card.КодБизнесПроекта = value" Options="_project" />
+                    }
+                    <ClayCheckbox State="_card.ГосОрганизация != 0" StateChanged="value => _card.ГосОрганизация = value == true ? 1 : 0" Label="Государственная организация" />
+                    <ClayTextBox Value="@_card.ИНН" ValueChanged="value => _card.ИНН = value" Options="_inn" />
+                    <ClayTextBox Value="@_card.ОГРН" ValueChanged="value => _card.ОГРН = value" Options="_ogrn" />
+                    <ClayTextBox Value="@_card.ОКПО" ValueChanged="value => _card.ОКПО = value" Options="_okpo" />
+                    <ClayCheckbox State="_bankMode" StateChanged="@(value => ChangeBankMode(value == true))" Label="Банк" />
+                    @if (_bankMode)
+                    {
+                        <div class="persons-lookup">
+                            <ClayTextBox Value="@_card.БИК" ValueChanged="value => _card.БИК = value" Options="_bik" />
+                            <ClayButton Icon="@Icons.Material.Filled.Search" Text="Выбрать банк" Disabled="_busy || !_bankMode" OnClick="OpenBankAsync" />
                         </div>
-                    </ClayField>
-                    <ClayField Options="_responsibleField">
-                        <div>
-                            @if (CanAssign)
-                            {
-                                <ClayButton Icon="@Icons.Material.Filled.Edit" Text="Выбрать ответственных" OnClick="OpenResponsibleAsync" />
-                            }
-                            @foreach (var id in _responsibleIds)
-                            {
-                                <div>@if (CanAssign) { <ClayButton Icon="@Icons.Material.Filled.Remove" Text="Удалить ответственного" OnClick="@(() => RemoveResponsible(id))" /> }<span>@ResponsibleName(id)</span></div>
-                            }
-                        </div>
-                    </ClayField>
-                }
-            </ClayEditorFocusScope>
-        }
+                        <ClayTextBox Value="@_card.SWIFT" ValueChanged="value => _card.SWIFT = value" Options="_swift" />
+                        <ClayTextBox Value="@_card.КорСчет" ValueChanged="value => _card.КорСчет = value" Options="_account" />
+                        <ClayTextBox Value="@_card.БИКРКЦ" ValueChanged="value => _card.БИКРКЦ = value" Options="_rkc" />
+                    }
+                    <ClayTextArea Value="@_card.Примечание" ValueChanged="value => _card.Примечание = value" Options="_comment" />
+                    <ClayCheckbox State="_card.Проверено" ReadOnly="true" Label="Проверено" />
+                    @if (Creating)
+                    {
+                        <section class="persons-nested" aria-label="Реквизиты">
+                            <MudButton @ref="_requisitesButton" aria-label="Перейти к реквизитам"
+                                       StartIcon="@Icons.Material.Filled.Edit" OnClick="FocusRequisitesAsync">Реквизиты</MudButton>
+                            <Requisites @ref="_nested" @key="_requisitesReset" Embedded="true" InitialCard="_card" ContextVersion="_requisitesVersion"
+                                        AvailableForms="_forms" OnAccepted="ApplyRequisites" OnCanceled="ResetRequisites" OnDraftChanged="RequisitesChanged" />
+                        </section>
+                        <ClayField Options="_typesField">
+                            <div>
+                                <ClayButton Icon="@Icons.Material.Filled.Add" Text="Добавить типы лиц" OnClick="OpenTypesAsync" />
+                                @foreach (var item in Types.Current)
+                                {
+                                    <div><ClayButton Icon="@Icons.Material.Filled.Remove" Text="Удалить тип" OnClick="@(() => Types.Remove(item.Id))" /><span>@item.CatalogName / @item.ThemeName</span></div>
+                                }
+                            </div>
+                        </ClayField>
+                        <ClayField Options="_responsibleField">
+                            <div>
+                                @if (CanAssign)
+                                {
+                                    <ClayButton Icon="@Icons.Material.Filled.Edit" Text="Выбрать ответственных" OnClick="OpenResponsibleAsync" />
+                                }
+                                @foreach (var id in _responsibleIds)
+                                {
+                                    <div>@if (CanAssign) { <ClayButton Icon="@Icons.Material.Filled.Remove" Text="Удалить ответственного" OnClick="@(() => RemoveResponsible(id))" /> }<span>@ResponsibleName(id)</span></div>
+                                }
+                            </div>
+                        </ClayField>
+                    }
+                </ClayEditorFocusScope>
+            }
+        </div>
     </ChildContent>
 </ClayEntityForm>
 
@@ -111,7 +112,6 @@
     private readonly PersonEditorCycle _cycle = new();
     private readonly ClayToolbarButtonOptions _retryDelivery = new() { Text = "Повторить возврат", Icon = Icons.Material.Filled.Send };
     private string EditorFingerprint => PersonDuplicatePolicy.Snapshot(EditorFields(_card!)) + _bankMode;
-    private static readonly RenderFragment EmptyActions = _ => { };
     private string? _nestedDraft;
     private void RequisitesChanged((long Context, string? Snapshot) draft)
     {
@@ -184,19 +184,19 @@
 
 
     private readonly CancellationTokenSource _lifetime = new();
-    private readonly ClayTextBoxOptions _nickname = new() { Label = "Псевдоним", Required = true, MaxLength = 50, Immediate = true };
-    private readonly ClaySelectOptions _country = new() { Label = "Страна регистрации" };
-    private readonly ClaySelectOptions _project = new() { Label = "Бизнес-проект" };
-    private readonly ClayTextBoxOptions _inn = new() { Label = "ИНН", MaxLength = 20, Immediate = true };
-    private readonly ClayTextBoxOptions _ogrn = new() { Label = "ОГРН", MaxLength = 20, Immediate = true };
-    private readonly ClayTextBoxOptions _okpo = new() { Label = "ОКПО", MaxLength = 20, Immediate = true };
-    private readonly ClayTextBoxOptions _bik = new() { Label = "БИК", MaxLength = 15, Immediate = true };
-    private readonly ClayTextBoxOptions _swift = new() { Label = "SWIFT", MaxLength = 15, Immediate = true };
-    private readonly ClayTextBoxOptions _account = new() { Label = "Корреспондентский счёт", MaxLength = 20, Immediate = true };
-    private readonly ClayTextBoxOptions _rkc = new() { Label = "БИК РКЦ", MaxLength = 9, Immediate = true };
-    private readonly ClayTextAreaOptions _comment = new() { Label = "Примечание", MaxLength = 300, Lines = 2, Immediate = true };
-    private readonly ClayFieldOptions _typesField = new() { Label = "Типы лиц" };
-    private readonly ClayFieldOptions _responsibleField = new() { Label = "Ответственные сотрудники" };
+    private readonly ClayTextBoxOptions _nickname = new() { LabelPlacement = ClayLabelPlacement.Left, Label = "Псевдоним", Required = true, MaxLength = 50, Immediate = true };
+    private readonly ClaySelectOptions _country = new() { LabelPlacement = ClayLabelPlacement.Left, Label = "Страна регистрации" };
+    private readonly ClaySelectOptions _project = new() { LabelPlacement = ClayLabelPlacement.Left, Label = "Бизнес-проект" };
+    private readonly ClayTextBoxOptions _inn = new() { LabelPlacement = ClayLabelPlacement.Left, Label = "ИНН", MaxLength = 20, Immediate = true };
+    private readonly ClayTextBoxOptions _ogrn = new() { LabelPlacement = ClayLabelPlacement.Left, Label = "ОГРН", MaxLength = 20, Immediate = true };
+    private readonly ClayTextBoxOptions _okpo = new() { LabelPlacement = ClayLabelPlacement.Left, Label = "ОКПО", MaxLength = 20, Immediate = true };
+    private readonly ClayTextBoxOptions _bik = new() { LabelPlacement = ClayLabelPlacement.Left, Label = "БИК", MaxLength = 15, Immediate = true };
+    private readonly ClayTextBoxOptions _swift = new() { LabelPlacement = ClayLabelPlacement.Left, Label = "SWIFT", MaxLength = 15, Immediate = true };
+    private readonly ClayTextBoxOptions _account = new() { LabelPlacement = ClayLabelPlacement.Left, Label = "Корреспондентский счёт", MaxLength = 20, Immediate = true };
+    private readonly ClayTextBoxOptions _rkc = new() { LabelPlacement = ClayLabelPlacement.Left, Label = "БИК РКЦ", MaxLength = 9, Immediate = true };
+    private readonly ClayTextAreaOptions _comment = new() { LabelPlacement = ClayLabelPlacement.Left, Label = "Примечание", MaxLength = 300, Lines = 2, Immediate = true };
+    private readonly ClayFieldOptions _typesField = new() { Placement = ClayLabelPlacement.Left, Label = "Типы лиц" };
+    private readonly ClayFieldOptions _responsibleField = new() { Placement = ClayLabelPlacement.Left, Label = "Ответственные сотрудники" };
     private JuridicalBankSession _bank = new();
     private JuridicalCardForSave? _card;
     private JuridicalPersonRequest? _request;

@@ -12,7 +12,7 @@
 @inject IJSRuntime JS
 @inject IConfiguration Config
 
-<ClayPageHeader Title="Период действия реквизитов" />
+<PageTitle>Период действия реквизитов</PageTitle>
 <ClayEntityForm Loading="_busy" LoadingText="Проверка периода…">
     <Toolbar>
         <ClayToolbar>
@@ -21,18 +21,20 @@
         </ClayToolbar>
     </Toolbar>
     <ChildContent>
-        <MudText Typo="Typo.body1" Class="mb-3">Выберите период действия новой карточки. Будет найден ближайший свободный диапазон.</MudText>
-        @if (_error is not null)
-        {
-            <MudAlert Severity="Severity.Warning" ShowCloseIcon="true" CloseIconClicked="@(() => _error = null)">@_error</MudAlert>
-        }
-        <MudForm @ref="_validationForm">
-            <div class="d-flex flex-wrap gap-3">
-                <ClayDatePicker Value="_from" ValueChanged="value => _from = value" Options="_fromOptions" />
-                <ClayDatePicker Value="_to" ValueChanged="value => _to = value" Options="_toOptions" />
-            </div>
-        </MudForm>
-        <MudText Typo="Typo.body2" Class="mud-text-secondary mt-3">Дата «По» на экране включительна. Пустые даты означают открытые границы.</MudText>
+        <div class="persons-editor">
+            <MudText Typo="Typo.body1" Class="mb-3">Выберите период действия новой карточки. Будет найден ближайший свободный диапазон.</MudText>
+            @if (_error is not null)
+            {
+                <MudAlert Severity="Severity.Warning" ShowCloseIcon="true" CloseIconClicked="@(() => _error = null)">@_error</MudAlert>
+            }
+            <MudForm @ref="_validationForm">
+                <div class="persons-period">
+                    <ClayDatePicker Value="_from" ValueChanged="value => _from = value" Options="_fromOptions" />
+                    <ClayDatePicker Value="_to" ValueChanged="value => _to = value" Options="_toOptions" />
+                </div>
+            </MudForm>
+            <MudText Typo="Typo.body2" Class="mud-text-secondary mt-3">Дата «По» на экране включительна. Пустые даты означают открытые границы.</MudText>
+        </div>
     </ChildContent>
 </ClayEntityForm>
 

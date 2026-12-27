@@ -38,7 +38,8 @@ DbManager NamedDatabase(IServiceProvider scope, string name) =>
 builder.Services.AddKeyedScoped<DbManager>("DS_user", (scope, _) => NamedDatabase(scope, "DS_user"));
 builder.Services.AddKeyedScoped<DbManager>("DS_person", (scope, _) => NamedDatabase(scope, "DS_person"));
 builder.Services.AddKeyedScoped<DbManager>("DS_doc", (scope, _) => NamedDatabase(scope, "DS_doc"));
-builder.Services.AddKeyedScoped<DbManager>("DS_Buh", (scope, _) => NamedDatabase(scope, "DS_Buh"));
+if (!string.IsNullOrWhiteSpace(builder.Configuration.GetConnectionString("DS_Buh")))
+    builder.Services.AddKeyedScoped<DbManager>("DS_Buh", (scope, _) => NamedDatabase(scope, "DS_Buh"));
 builder.Services.AddTransient(scope => new PersonSelectDataSource(NamedDatabase(scope, "DS_person")));
 builder.Services.AddKeyedScoped<PersonFilterLookupDataSource>("project", (scope, _) =>
     new(NamedDatabase(scope, "DS_person"), PersonFilterLookupKind.BusinessProject));
