@@ -53,7 +53,7 @@
                     {
                         <ClaySelect TItem="PersonFilterLookup" TValue="int?" DataSource="ProjectData" AdvancedSearch="@(string.IsNullOrWhiteSpace(Config["URI_bproject_search"]) ? null : OpenProject)"
                             ValueSelector="@(item => (int?)item.Id)" TextSelector="@(item => item.Name)"
-                            Value="@_card.КодБизнесПроекта" ValueChanged="value => _card.КодБизнесПроекта = value" Options="_project" />
+                            Value="@_card.КодБизнесПроекта" ValueChanged="value => { if (ProjectEditable) _card.КодБизнесПроекта = value; }" Options="_project" />
                     }
                     <ClayCheckbox State="_card.ГосОрганизация != 0" StateChanged="value => _card.ГосОрганизация = value == true ? 1 : 0" Label="Государственная организация" />
                     <ClayTextBox Value="@_card.ИНН" ValueChanged="value => _card.ИНН = value" Options="_inn" />
@@ -109,13 +109,17 @@
 </ClayEntityForm>
 
 @code {
+    private bool ProjectEditable => !_disposed && _ready && !_busy && !_cycle.ReadingSaved && _savedResult is null &&
+        !_deliveryPending && !_saveUncertain && CanSelectProject;
+
     private Task<ClaySelectExternalResult<PersonFilterLookup, int?>?> OpenProject(ClaySelectAdvancedSearchContext context)
     {
         var owner = _card;
         var version = _operationVersion;
+        var selection = _selectionVersion;
         var selected = owner?.КодБизнесПроекта;
         return ProjectPicker.Open(context, AdvancedSearch, Config["URI_bproject_search"], selected,
-            () => !_disposed && !_busy && !_deliveryPending && !_saveUncertain && CanSelectProject &&
+            () => selection == _selectionVersion && ProjectEditable &&
                 owner != null && ReferenceEquals(owner, _card) && version == _operationVersion &&
                 owner.КодБизнесПроекта == selected, _lifetime.Token);
     }
@@ -206,7 +210,7 @@
     private readonly CancellationTokenSource _lifetime = new();
     private readonly ClayTextBoxOptions _nickname = new() { LabelPlacement = ClayLabelPlacement.Left, Label = "Псевдоним", Required = true, MaxLength = 50, Immediate = true };
     private readonly ClaySelectOptions _country = new() { LabelPlacement = ClayLabelPlacement.Left, Label = "Страна регистрации" };
-    private readonly ClaySelectOptions _project = new() { AlwaysShowAdvancedSearch = true, LabelPlacement = ClayLabelPlacement.Left, Label = "Бизнес-проект" };
+    private readonly ClaySelectOptions _project = new() { AlwaysShowAdvancedSearch = true, KeepSelectionWhileSearching = true, LabelPlacement = ClayLabelPlacement.Left, Label = "Бизнес-проект" };
     private readonly ClayTextBoxOptions _inn = new() { LabelPlacement = ClayLabelPlacement.Left, Label = "ИНН", MaxLength = 20, Immediate = true };
     private readonly ClayTextBoxOptions _ogrn = new() { LabelPlacement = ClayLabelPlacement.Left, Label = "ОГРН", MaxLength = 20, Immediate = true };
     private readonly ClayTextBoxOptions _okpo = new() { LabelPlacement = ClayLabelPlacement.Left, Label = "ОКПО", MaxLength = 20, Immediate = true };
