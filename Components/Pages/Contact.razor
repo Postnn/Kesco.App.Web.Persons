@@ -18,13 +18,14 @@
 @inject ClaySelectAdvancedSearchService AdvancedSearch
 @inject IDialogService Dialogs
 @inject PersonSaveOperationSession SaveSession
+@inject IServiceProvider Services
 
 <PageTitle>Контакт лица</PageTitle>
 <NavigationLock ConfirmExternalNavigation="@(EditorChanged && _savedValue is null)" OnBeforeInternalNavigation="BeforeNavigationAsync" />
 <ClayEntityForm Loading="_busy" LoadingText="Загрузка контакта…">
     <Toolbar>
         <ClayEditorToolbar @key="_operationVersion" Modified="EditorChanged" IsNew="@(_model?.Id == 0)"
-                           SaveBlocked="@(_busy || !_ready || _deliveryPending || _saveUncertain || _savedValue is not null || !CanWrite)"
+                           SaveBlocked="@(_busy || !_ready || _deliveryPending || _saveUncertain || _savedValue is not null || !CanWrite || !HasSelectableType)"
                            ResetBlocked="@(_busy || _deliveryPending || _saveUncertain)"
                            SaveAsync="WriteFromToolbarAsync" OnSavedClose="CompleteEditorAsync" OnDiscardClose="DiscardEditorAsync"
                            OnReload="ReloadEditorAsync" OnRefreshNotifications="RefreshNotifications" ReadStateAsync="ReadEditorStateAsync">
@@ -51,6 +52,7 @@
     <ChildContent>
         <div class="persons-editor">
             @if (_error is not null) { <ClayAlert Severity="Severity.Warning" Message="@_error" /> }
+            @if (TypeSelectionMessage is not null) { <ClayAlert Severity="Severity.Warning" Message="@TypeSelectionMessage" /> }
             @if (_ready && _model is not null)
             {
                 <ClayEditorFocusScope Label="Поля контакта" Ready="_ready" Inert="_busy || !CanWrite || _savedValue is not null || _saveUncertain">
@@ -59,6 +61,8 @@
                     <ClaySelect TItem="PersonLinkLookup" TValue="int?" DataSource="_linkSource"
                         ValueSelector="@(item => (int?)item.Id)" TextSelector="@(item => item.Name)"
                         Value="@_model.PersonLinkId" ValueChanged="ChangeLink" Options="_linkOptions" />
+                    @if (_model.ContactTypeId > 0)
+                    {
                     @if (_model.ContactTypeId < 20)
                     {
                         <ClaySelect TItem="PersonFilterLookup" TValue="int?" DataSource="CountryData"
@@ -98,9 +102,10 @@
                     {
                         <ClayTextBox Value="@_model.OtherContact" ValueChanged="value => ChangeInput(item => item.OtherContact = value)" Options="_other" />
                     }
+                    }
                     <ClayTextArea Value="@_model.Comment" ValueChanged="value => ChangeInput(item => item.Comment = value)" Options="_comment" />
                     <div class="persons-preview">
-                        <ClayButton Icon="@Icons.Material.Filled.Refresh" Text="Обновить текст контакта" OnClick="PreviewAsync" />
+                        <ClayButton Icon="@Icons.Material.Filled.Refresh" Text="Обновить текст контакта" OnClick="PreviewAsync" Disabled="@(!HasSelectableType || _busy)" />
                         <span>@_model.ContactText</span>
                     </div>
                 </ClayEditorFocusScope>
@@ -162,6 +167,8 @@
         if (_busy || _deliveryPending || _disposed || _saveUncertain) return;
         if (_model is null) return;
         var errors = PersonContactRules.Validate(_model);
+        if (_model.ContactTypeId <= 0)
+            errors = errors.Where(error => error != "Укажите страну адреса.").ToList();
         _error = errors.Count == 0 ? null : string.Join(" ", errors);
     }
 
@@ -263,6 +270,22 @@
         (_model.Id > 0 ? PersonAccessPolicy.CanEditContact((PersonAccessLevel)_model.AccessLevel, _model.SectionGranted,
             _model.ChangedBy, CurrentUser.Id) : _model.AccessLevel >= 2);
     private bool CanDelete => _ready && _model is { AccessLevel: >= 2, SectionGranted: true };
+    private bool HasSelectableType => _model is { ContactTypeId: > 0 and <= 54 } &&
+        _types.Any(item => item.Id == _model.ContactTypeId);
+    private string? TypeSelectionMessage
+    {
+        get
+        {
+            if (!_ready || _model is null || HasSelectableType) return null;
+            if (_types.Count == 0)
+                return _request is { TypeIds.Count: > 0 } or { CategoryIds.Count: > 0 }
+                    ? "Нет доступных типов контакта в заданных ограничениях. Сохранение остановлено."
+                    : "Нет доступных типов контакта. Сохранение остановлено.";
+            return _model.ContactTypeId == 0
+                ? "Выберите тип контакта перед сохранением."
+                : "Текущий тип контакта недоступен в полученном списке. Выберите допустимый тип или обновите форму.";
+        }
+    }
 
     /// <inheritdoc />
     protected override void OnParametersSet()
@@ -284,6 +307,7 @@
         _busy = true;
         _model = null;
         _types = [];
+        _typeOptions.Disabled = false;
         _dialog = null;
         CurrentUser = null;
         _linkSource?.Dispose();
@@ -347,7 +371,7 @@
                 if (access is null) { _error = "Владелец контакта недоступен."; return; }
                 model.AccessLevel = (int)access.Level;
                 model.OwnerPersonType = access.PersonType;
-                if (types.Count == 1) model.ContactTypeId = types[0].Id;
+                if (model.ContactTypeId == 0 && types.Count == 1) model.ContactTypeId = types[0].Id;
                 if (!string.IsNullOrWhiteSpace(_request.InitialText))
                     model.ContactText = model.OtherContact = model.PhoneNumber = _request.InitialText;
             }
@@ -369,16 +393,21 @@
                 model.PhoneNumber = normalized.Number;
                 direction = normalized.Direction;
             }
-            var text = await PersonContactData.ComputeTextAsync(Persons, PersonContactRules.ForSave(model with { }), 0, _lifetime.Token);
-            if (version != _operationVersion) return;
-            if (model.ContactTypeId < 40 || model.ContactTypeId == 54) model.ContactText = text;
+            if (model.ContactTypeId > 0 && types.Any(item => item.Id == model.ContactTypeId))
+            {
+                var text = await PersonContactData.ComputeTextAsync(Persons, PersonContactRules.ForSave(model with { }), 0, _lifetime.Token);
+                if (version != _operationVersion) return;
+                if (model.ContactTypeId < 40 || model.ContactTypeId == 54) model.ContactText = text;
+            }
             _direction = direction;
             CurrentUser = currentUser;
             _types = types;
+            _typeOptions.Disabled = types.Count == 0;
             _model = model;
             _areaPending = false;
             _linkSource?.Dispose();
-            _linkSource = new(Persons.CreateIndependent(), new()
+            var independent = Services.GetService<Func<DbManager, DbManager>>() ?? (db => db.CreateIndependent());
+            _linkSource = new(independent(Persons), new()
             {
                 ParentId = _model.OwnerPersonType == 1 ? _model.OwnerPersonId : null,
                 ChildId = _model.OwnerPersonType == 2 ? _model.OwnerPersonId : null,
@@ -524,7 +553,7 @@
         _previewVersion++;
         _areaVersion++;
         if (previous != (_model.CountryPhoneCode, _model.CityPhoneCode, _model.PhoneNumber)) _direction = "";
-        if (!_busy && (_model.ContactTypeId < 40 || _model.ContactTypeId == 54)) _ = PreviewInputAsync();
+        if (!_busy && HasSelectableType && (_model.ContactTypeId < 40 || _model.ContactTypeId == 54)) _ = PreviewInputAsync();
         if (_model.ContactTypeId is >= 20 and < 40)
             _phoneSession.Begin(new(_model.CountryPhoneCode, _model.CityPhoneCode, _model.PhoneNumber)
             {
@@ -534,13 +563,28 @@
 
     private async Task ChangeType(int value)
     {
-        if (_model is null || _model.ContactTypeId == value) return;
+        if (_model is null || _model.ContactTypeId == value || _busy || _savedValue is not null || _saveUncertain ||
+            value is <= 0 or > 54 || _types.All(item => item.Id != value)) return;
         _areaVersion++;
         _previewDelay?.Cancel();
         _direction = "";
-        var previousGroup = Group(_model.ContactTypeId);
+        var previousType = _model.ContactTypeId;
+        var targetGroup = Group(value);
         _model.ContactTypeId = value;
-        if (previousGroup != Group(value)) _model.ContactText = _model.OtherContact = "";
+        if (previousType == 0)
+        {
+            if (targetGroup != 1)
+                _model.CountryPhoneCode = _model.CityPhoneCode = _model.PhoneNumber = _model.PhoneNumberAdd =
+                    _model.PhoneNumberCorporative = "";
+            if (targetGroup != 3) _model.OtherContact = "";
+            if (targetGroup != 2) _model.ContactText = "";
+        }
+        else if (Group(previousType) != targetGroup)
+        {
+            _model.ContactText = _model.OtherContact = "";
+            _model.CountryPhoneCode = _model.CityPhoneCode = _model.PhoneNumber = _model.PhoneNumberAdd =
+                _model.PhoneNumberCorporative = "";
+        }
         _previewVersion++;
         if (_model.ContactTypeId is >= 20 and < 40)
             _phoneSession.Begin(new(_model.CountryPhoneCode, _model.CityPhoneCode, _model.PhoneNumber)
@@ -550,7 +594,7 @@
         await PreviewAsync();
     }
 
-    private static int Group(int type) => type < 20 ? 0 : type < 40 ? 1 : type < 54 ? 2 : type == 54 ? 3 : 4;
+    private static int Group(int type) => type <= 0 ? -1 : type < 20 ? 0 : type < 40 ? 1 : type < 54 ? 2 : type == 54 ? 3 : 4;
 
     private void ChangeLink(int? value)
     {
@@ -562,7 +606,7 @@
 
     private async Task<bool> PreviewAsync()
     {
-        if (_model is null) return false;
+        if (_model is null || !HasSelectableType) return false;
         var version = ++_previewVersion;
         var operation = _operationVersion;
         var snapshot = _model with { };
@@ -608,6 +652,7 @@
     {
         if (!_ready || _cycle.ReadingSaved) return;
         if (_savedValue is not null) { await ReturnAsync(_savedValue); return; }
+        if (_model is not null && !HasSelectableType) return;
         if (_dialog is not null && _dialog.Return != PersonReturnMode.Browse && !_dialog.CanDeliver)
         {
             _error = _dialog.DeliveryError;

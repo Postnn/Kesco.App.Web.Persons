@@ -67,7 +67,9 @@
             </div>
             <ClayTreePanel TreeLabel="Дополнительные параметры">
                 <Tree>
-                    <PersonSearchFilters Search="_search" CurrentUser="CurrentUser!" OnQueryChanged="FilterQueryChanged" OnReset="Reset" />
+                    <div class="persons-search-filters-scroll">
+                        <PersonSearchFilters Search="_search" CurrentUser="CurrentUser!" OnQueryChanged="FilterQueryChanged" OnReset="Reset" />
+                    </div>
                 </Tree>
                 <Details>
                     <div class="clay-search-results">
