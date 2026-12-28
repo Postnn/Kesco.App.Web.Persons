@@ -167,6 +167,8 @@
         if (_busy || _deliveryPending || _disposed || _saveUncertain) return;
         if (_model is null) return;
         var errors = PersonContactRules.Validate(_model);
+        if (_model.ContactTypeId <= 0)
+            errors = errors.Where(error => error != "Укажите страну адреса.").ToList();
         _error = errors.Count == 0 ? null : string.Join(" ", errors);
     }
 
@@ -566,9 +568,23 @@
         _areaVersion++;
         _previewDelay?.Cancel();
         _direction = "";
-        var previousGroup = Group(_model.ContactTypeId);
+        var previousType = _model.ContactTypeId;
+        var targetGroup = Group(value);
         _model.ContactTypeId = value;
-        if (previousGroup != 0 && previousGroup != Group(value)) _model.ContactText = _model.OtherContact = "";
+        if (previousType == 0)
+        {
+            if (targetGroup != 1)
+                _model.CountryPhoneCode = _model.CityPhoneCode = _model.PhoneNumber = _model.PhoneNumberAdd =
+                    _model.PhoneNumberCorporative = "";
+            if (targetGroup != 3) _model.OtherContact = "";
+            if (targetGroup != 2) _model.ContactText = "";
+        }
+        else if (Group(previousType) != targetGroup)
+        {
+            _model.ContactText = _model.OtherContact = "";
+            _model.CountryPhoneCode = _model.CityPhoneCode = _model.PhoneNumber = _model.PhoneNumberAdd =
+                _model.PhoneNumberCorporative = "";
+        }
         _previewVersion++;
         if (_model.ContactTypeId is >= 20 and < 40)
             _phoneSession.Begin(new(_model.CountryPhoneCode, _model.CityPhoneCode, _model.PhoneNumber)
@@ -578,7 +594,7 @@
         await PreviewAsync();
     }
 
-    private static int Group(int type) => type < 20 ? 0 : type < 40 ? 1 : type < 54 ? 2 : type == 54 ? 3 : 4;
+    private static int Group(int type) => type <= 0 ? -1 : type < 20 ? 0 : type < 40 ? 1 : type < 54 ? 2 : type == 54 ? 3 : 4;
 
     private void ChangeLink(int? value)
     {

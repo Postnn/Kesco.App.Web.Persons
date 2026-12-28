@@ -1487,8 +1487,10 @@ else
 
     private async Task PrintAsync()
     {
-        if (!_disposed && _readSucceeded && ShowMainMenu && !_states.Any(item => item.Loading))
-            await JS.InvokeVoidAsync("window.print", BuildPrintHtml());
+        if (_disposed || !_readSucceeded || !ShowMainMenu || _states.Any(item => item.Loading)) return;
+        var html = BuildPrintHtml();
+        if (!string.IsNullOrWhiteSpace(html))
+            await JS.InvokeVoidAsync("window.print", html);
     }
 
     private string BuildPrintHtml()
@@ -1500,28 +1502,15 @@ else
             var splitLinks = definition.ViewName == "LinksEmpls" && _states.Count(item =>
                 item.Data.Definition.ViewName == "LinksEmpls" && item.Data.Definition.Id is 11 or 12) > 1;
             var rows = splitLinks ? state.Data.Rows.Where(row => row.TabId == definition.Id).ToArray() : state.Data.Rows;
-            if (state.Available && state.Error is null && rows.Count == 0) continue;
+            if (!state.Available || state.Error is not null || state.Loading ||
+                !KnownViews.Contains(definition.ViewName ?? "DefaultSectionView") || rows.Count == 0) continue;
             html.Append("<section class=\"persons-section\"><h2>").Append(System.Net.WebUtility.HtmlEncode(Caption(definition.CaptionKey, definition.Caption))).Append("</h2>");
-            if (!state.Available)
-            {
-                html.Append("<p>Раздел недоступен.</p></section>");
-                continue;
-            }
-            if (state.Error is not null)
-            {
-                html.Append("<p>").Append(System.Net.WebUtility.HtmlEncode(state.Error)).Append("</p></section>");
-                continue;
-            }
-            if (state.Loading)
-            {
-                html.Append("<p>Загрузка…</p></section>");
-                continue;
-            }
             html.Append("<dl>");
             foreach (var row in rows)
             {
                 var caption = DisplayText(row.Caption);
                 if (definition.ViewName == "Info") caption = LocalizedInfoCaption(row);
+                else if (definition.ViewName == "Props" && row.Caption == "Дата@") caption = string.Empty;
                 else if (definition.ViewName == "Props" && caption.Trim().Equals("Short Name", StringComparison.OrdinalIgnoreCase))
                     caption = "Краткое международное название";
                 var value = definition.ViewName == "Props" && row.Caption == "Дата@"
@@ -1533,7 +1522,7 @@ else
                         string.IsNullOrWhiteSpace(contact.Phone) ? null : $"Телефон: {contact.Phone}", value }
                         .Where(item => !string.IsNullOrWhiteSpace(item)));
                 }
-                else if (!string.IsNullOrWhiteSpace(row.LinkText))
+                else if (row.Link > 0 && !string.IsNullOrWhiteSpace(row.LinkText))
                     value = string.Join(" ", new[] { value, DisplayText(row.LinkText) }.Where(item => !string.IsNullOrWhiteSpace(item)));
                 html.Append("<div class=\"persons-row\"><dt>").Append(System.Net.WebUtility.HtmlEncode(caption)).Append("</dt><dd>")
                     .Append(System.Net.WebUtility.HtmlEncode(value));
