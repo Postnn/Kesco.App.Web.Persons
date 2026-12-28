@@ -51,7 +51,7 @@
                         Value="@_card.КодТерритории" ValueChanged="ChangeCountry" Options="_country" />
                     @if (CanSelectProject)
                     {
-                        <ClaySelect TItem="PersonFilterLookup" TValue="int?" DataSource="ProjectData"
+                        <ClaySelect TItem="PersonFilterLookup" TValue="int?" DataSource="ProjectData" AdvancedSearch="@(string.IsNullOrWhiteSpace(Config["URI_bproject_search"]) ? null : OpenProject)"
                             ValueSelector="@(item => (int?)item.Id)" TextSelector="@(item => item.Name)"
                             Value="@_card.КодБизнесПроекта" ValueChanged="value => _card.КодБизнесПроекта = value" Options="_project" />
                     }
@@ -109,6 +109,17 @@
 </ClayEntityForm>
 
 @code {
+    private Task<ClaySelectExternalResult<PersonFilterLookup, int?>?> OpenProject(ClaySelectAdvancedSearchContext context)
+    {
+        var owner = _card;
+        var version = _operationVersion;
+        var selected = owner?.КодБизнесПроекта;
+        return ProjectPicker.Open(context, AdvancedSearch, Config["URI_bproject_search"], selected,
+            () => !_disposed && !_busy && !_deliveryPending && !_saveUncertain && CanSelectProject &&
+                owner != null && ReferenceEquals(owner, _card) && version == _operationVersion &&
+                owner.КодБизнесПроекта == selected, _lifetime.Token);
+    }
+
     private readonly PersonEditorCycle _cycle = new();
     private readonly ClayToolbarButtonOptions _retryDelivery = new() { Text = "Повторить возврат", Icon = Icons.Material.Filled.Send };
     private string EditorFingerprint => PersonDuplicatePolicy.Snapshot(EditorFields(_card!)) + _bankMode;
@@ -195,7 +206,7 @@
     private readonly CancellationTokenSource _lifetime = new();
     private readonly ClayTextBoxOptions _nickname = new() { LabelPlacement = ClayLabelPlacement.Left, Label = "Псевдоним", Required = true, MaxLength = 50, Immediate = true };
     private readonly ClaySelectOptions _country = new() { LabelPlacement = ClayLabelPlacement.Left, Label = "Страна регистрации" };
-    private readonly ClaySelectOptions _project = new() { LabelPlacement = ClayLabelPlacement.Left, Label = "Бизнес-проект" };
+    private readonly ClaySelectOptions _project = new() { AlwaysShowAdvancedSearch = true, LabelPlacement = ClayLabelPlacement.Left, Label = "Бизнес-проект" };
     private readonly ClayTextBoxOptions _inn = new() { LabelPlacement = ClayLabelPlacement.Left, Label = "ИНН", MaxLength = 20, Immediate = true };
     private readonly ClayTextBoxOptions _ogrn = new() { LabelPlacement = ClayLabelPlacement.Left, Label = "ОГРН", MaxLength = 20, Immediate = true };
     private readonly ClayTextBoxOptions _okpo = new() { LabelPlacement = ClayLabelPlacement.Left, Label = "ОКПО", MaxLength = 20, Immediate = true };

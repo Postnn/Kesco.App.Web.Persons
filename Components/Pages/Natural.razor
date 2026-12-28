@@ -118,7 +118,7 @@
                             @if (CanSelectProject)
                             {
                                 <ClayFieldChange Changed="Changed(_baseline?.КодБизнесПроекта, _card.КодБизнесПроекта)">
-                                    <ClaySelect TItem="PersonFilterLookup" TValue="int?" DataSource="ProjectData"
+                                    <ClaySelect TItem="PersonFilterLookup" TValue="int?" DataSource="ProjectData" AdvancedSearch="@(string.IsNullOrWhiteSpace(Config["URI_bproject_search"]) ? null : OpenProject)"
                                         ValueSelector="@(item => (int?)item.Id)" TextSelector="@(item => item.Name)"
                                         Value="@_card.КодБизнесПроекта" ValueChanged="value => _card.КодБизнесПроекта = value" Options="_projectOptions" />
                                 </ClayFieldChange>
@@ -176,6 +176,17 @@
 </EditForm>
 
 @code {
+    private Task<ClaySelectExternalResult<PersonFilterLookup, int?>?> OpenProject(ClaySelectAdvancedSearchContext context)
+    {
+        var owner = _card;
+        var version = _version;
+        var selected = owner?.КодБизнесПроекта;
+        return ProjectPicker.Open(context, AdvancedSearch, Config["URI_bproject_search"], selected,
+            () => !_disposed && !_busy && !_deliveryPending && !_saveUncertain && CanSelectProject &&
+                owner != null && ReferenceEquals(owner, _card) && version == _version &&
+                owner.КодБизнесПроекта == selected, _lifetime.Token);
+    }
+
     private readonly PersonEditorCycle _cycle = new();
     private readonly ClayToolbarButtonOptions _retryDelivery = new() { Text = "Повторить возврат", Icon = Icons.Material.Filled.Send };
     private string EditorFingerprint => Fingerprint(_card) + "|" + AssignmentsFingerprint();
@@ -260,7 +271,7 @@
     private readonly ClayDropDownListOptions _nicknameOptions = new() { LabelPlacement = ClayLabelPlacement.Left, Label = "Псевдоним", Required = true };
     private readonly ClayTextAreaOptions _commentOptions = new() { LabelPlacement = ClayLabelPlacement.Left, Label = "Примечание", Lines = 2, MaxLength = 300, Immediate = true };
     private readonly ClaySelectOptions _countryOptions = new() { LabelPlacement = ClayLabelPlacement.Left, Label = "Страна регистрации" };
-    private readonly ClaySelectOptions _projectOptions = new() { LabelPlacement = ClayLabelPlacement.Left, Label = "Бизнес-проект" };
+    private readonly ClaySelectOptions _projectOptions = new() { AlwaysShowAdvancedSearch = true, LabelPlacement = ClayLabelPlacement.Left, Label = "Бизнес-проект" };
     private readonly ClaySelectOptions _employerOptions = new() { LabelPlacement = ClayLabelPlacement.Left, Label = "Работодатель" };
     private readonly ClayRadioOption<char?>[] _sexOptions = [new('М', "Мужской"), new('Ж', "Женский")];
     private CancellationTokenSource? _pending;

@@ -52,7 +52,7 @@ else
             {
                 <ClayCheckbox State="Query.AllBusinessProject == 1" StateChanged="SetAllProjects"
                               Disabled="Query.ProjectLocked" Label="работающие по любому бизнес-проекту" />
-                <ClaySelect TItem="PersonFilterLookup" TValue="int?" DataSource="ProjectData"
+                <ClaySelect TItem="PersonFilterLookup" TValue="int?" DataSource="ProjectData" AdvancedSearch="@(string.IsNullOrWhiteSpace(Config["URI_bproject_search"]) ? null : OpenProject)"
                             Value="Query.BusinessProject" ValueChanged="SetProject"
                             ValueSelector="@(item => (int?)item.Id)" TextSelector="@(item => item.Name)" Options="_projectOptions" />
                 <ClayCheckbox State="Query.SubBusinessProject" StateChanged="SetSubProjects"
@@ -156,6 +156,14 @@ else
 }
 
 @code {
+    private Task<ClaySelectExternalResult<PersonFilterLookup, int?>?> OpenProject(ClaySelectAdvancedSearchContext context)
+    {
+        var query = Query;
+        return ProjectPicker.Open(context, AdvancedSearch, Config["URI_bproject_search"], query.BusinessProject,
+            () => !_disposed && CanSelectProject && ReferenceEquals(query, Query) && ProjectEnabled &&
+                !Query.ProjectLocked && Query.AllBusinessProject != 1, _lifetime.Token);
+    }
+
     private static readonly ClayFilterSectionOptions TypeSection = new() { Label = "Показывать только", Class = "clay-filter-section--inline" };
     private static readonly ClayFilterSectionOptions CheckSection = new() { Label = "Достоверность лица", Class = "clay-filter-section--inline" };
     private static readonly ClayFilterSectionOptions ProjectSection = new() { Label = "Бизнес-проект", Class = "clay-filter-section--project" };
@@ -165,7 +173,7 @@ else
     private static readonly ClayFilterSectionOptions ThemesSection = new() { Label = "Типы лиц" };
     private static readonly ClayToolbarButtonOptions ResetOptions = new() { Text = "Убрать ограничения на поиск" };
     private readonly CancellationTokenSource _lifetime = new();
-    private readonly ClaySelectOptions _projectOptions = new() { Label = "только по", LabelPlacement = ClayLabelPlacement.Left, Class = "clay-filter-project-selector", Placeholder = "Бизнес-проект", MaxItems = 9 };
+    private readonly ClaySelectOptions _projectOptions = new() { AlwaysShowAdvancedSearch = true, Label = "только по", LabelPlacement = ClayLabelPlacement.Left, Class = "clay-filter-project-selector", Placeholder = "Бизнес-проект", MaxItems = 9 };
     private readonly ClaySelectOptions _countryOptions = new() { Placeholder = "Выберите...", MaxItems = 9 };
     private readonly ClayDropDownListOptions _legalFormOptions = new() { Placeholder = "не указана" };
     private IReadOnlyList<PersonFilterLookup> _forms = [];
