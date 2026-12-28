@@ -27,7 +27,17 @@
             .mud-popover, .clay-entity-form-content button { display: none !important; }
             .clay-filter-section__header { break-after: avoid; }
             .clay-filter-section__body { overflow-wrap: anywhere; }
+            html, body, .mud-layout, .mud-main-content, .clay-entity-form-layout,
+            .clay-entity-form, .clay-entity-form-content, .persons-section, .persons-row {
+                color: #111 !important;
+                background: #fff !important;
+            }
             .mud-main-content > div.clay-entity-form-layout { display: block !important; }
+            body.persons-printing .clay-entity-form-layout { display: none !important; }
+            .persons-print-root { display: block !important; color: #111 !important; background: #fff !important; }
+            .persons-print-root .persons-row { display: flex; break-inside: avoid; }
+            .persons-print-root dt { font-weight: 600; }
+            .persons-print-root dd { margin-inline-start: 2em; }
             .clay-entity-form-content .persons-section-title { display: inline-flex !important; }
         }
     </style>

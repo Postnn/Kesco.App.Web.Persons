@@ -389,7 +389,7 @@ else
     private readonly ClayNavigationMenuOptions _menuOptions = new() { AriaLabel = "Меню досье" };
 
     private sealed record MenuState(int Version, IReadOnlyList<PersonMenuItem> Items, bool CanDelete, bool Project,
-        bool Busy, bool Uncertain, bool Russian, bool Changes, int History, SectionState? Types, SectionState? Responsible);
+        bool Busy, bool Uncertain, bool Russian, bool Changes, int History, bool Loading, SectionState? Types, SectionState? Responsible);
     private MenuState? _menuState;
     private IReadOnlyList<ClayNavigationMenuItem> _menuGroups = [];
     private long _menuIntent;
@@ -405,7 +405,7 @@ else
         var state = new MenuState(_version, _items,
             _access is not null && PersonAccessPolicy.CanDeletePerson(_access.Level, _access.Verified),
             _businessProject, _documentAction is not null, _archive?.Uncertain == true, CurrentUser.PrefersRussian,
-            _showChanges, _dateOld, types, responsible);
+            _showChanges, _dateOld, _states.Any(item => item.Loading), types, responsible);
         // Новый список закрывает открытые панели. Сохраняем его при завершении независимой команды.
         if (state == _menuState) return _menuGroups;
         ClayNavigationMenuItem Command(string text, Func<Task> action, string? reason = null, bool? selected = null)
@@ -426,7 +426,7 @@ else
             Command("Поиск лица", SearchAsync),
             Command("Документы", OpenArchiveAsync, _archive is null ? "Клиент архива недоступен" :
                 _archive.Uncertain ? "Результат предыдущего вызова неизвестен" : _documentAction is not null ? "Выполняется запрос" : null),
-            Command("Печать", PrintAsync)
+            Command("Печать", PrintAsync, _states.Any(item => item.Loading) ? "Дождитесь обновления разделов" : null)
         };
         if (_businessProject)
             person.Add(Command("Реквизиты", PrintRequisitesAsync, RequisitesAddress is null ? "Нет адреса печати реквизитов" :
@@ -1487,8 +1487,61 @@ else
 
     private async Task PrintAsync()
     {
-        if (!_disposed && _readSucceeded && ShowMainMenu)
-            await JS.InvokeVoidAsync("window.print");
+        if (!_disposed && _readSucceeded && ShowMainMenu && !_states.Any(item => item.Loading))
+            await JS.InvokeVoidAsync("window.print", BuildPrintHtml());
+    }
+
+    private string BuildPrintHtml()
+    {
+        var html = new System.Text.StringBuilder();
+        foreach (var state in _states)
+        {
+            var definition = state.Data.Definition;
+            var splitLinks = definition.ViewName == "LinksEmpls" && _states.Count(item =>
+                item.Data.Definition.ViewName == "LinksEmpls" && item.Data.Definition.Id is 11 or 12) > 1;
+            var rows = splitLinks ? state.Data.Rows.Where(row => row.TabId == definition.Id).ToArray() : state.Data.Rows;
+            if (state.Available && state.Error is null && rows.Count == 0) continue;
+            html.Append("<section class=\"persons-section\"><h2>").Append(System.Net.WebUtility.HtmlEncode(Caption(definition.CaptionKey, definition.Caption))).Append("</h2>");
+            if (!state.Available)
+            {
+                html.Append("<p>Раздел недоступен.</p></section>");
+                continue;
+            }
+            if (state.Error is not null)
+            {
+                html.Append("<p>").Append(System.Net.WebUtility.HtmlEncode(state.Error)).Append("</p></section>");
+                continue;
+            }
+            if (state.Loading)
+            {
+                html.Append("<p>Загрузка…</p></section>");
+                continue;
+            }
+            html.Append("<dl>");
+            foreach (var row in rows)
+            {
+                var caption = DisplayText(row.Caption);
+                if (definition.ViewName == "Info") caption = LocalizedInfoCaption(row);
+                else if (definition.ViewName == "Props" && caption.Trim().Equals("Short Name", StringComparison.OrdinalIgnoreCase))
+                    caption = "Краткое международное название";
+                var value = definition.ViewName == "Props" && row.Caption == "Дата@"
+                    ? CardDate(row.Field) : DisplayText(row.Field);
+                if (definition.ViewName == "Contacts")
+                {
+                    var contact = ContactText(row);
+                    value = string.Join(" ", new[] { contact.Text,
+                        string.IsNullOrWhiteSpace(contact.Phone) ? null : $"Телефон: {contact.Phone}", value }
+                        .Where(item => !string.IsNullOrWhiteSpace(item)));
+                }
+                else if (!string.IsNullOrWhiteSpace(row.LinkText))
+                    value = string.Join(" ", new[] { value, DisplayText(row.LinkText) }.Where(item => !string.IsNullOrWhiteSpace(item)));
+                html.Append("<div class=\"persons-row\"><dt>").Append(System.Net.WebUtility.HtmlEncode(caption)).Append("</dt><dd>")
+                    .Append(System.Net.WebUtility.HtmlEncode(value));
+                html.Append("</dd></div>");
+            }
+            html.Append("</dl></section>");
+        }
+        return html.ToString();
     }
     private async Task ToggleChangesAsync()
     {

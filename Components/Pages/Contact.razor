@@ -18,6 +18,7 @@
 @inject ClaySelectAdvancedSearchService AdvancedSearch
 @inject IDialogService Dialogs
 @inject PersonSaveOperationSession SaveSession
+@inject IServiceProvider Services
 
 <PageTitle>Контакт лица</PageTitle>
 <NavigationLock ConfirmExternalNavigation="@(EditorChanged && _savedValue is null)" OnBeforeInternalNavigation="BeforeNavigationAsync" />
@@ -267,7 +268,7 @@
         (_model.Id > 0 ? PersonAccessPolicy.CanEditContact((PersonAccessLevel)_model.AccessLevel, _model.SectionGranted,
             _model.ChangedBy, CurrentUser.Id) : _model.AccessLevel >= 2);
     private bool CanDelete => _ready && _model is { AccessLevel: >= 2, SectionGranted: true };
-    private bool HasSelectableType => _model is { ContactTypeId: > 0 } &&
+    private bool HasSelectableType => _model is { ContactTypeId: > 0 and <= 54 } &&
         _types.Any(item => item.Id == _model.ContactTypeId);
     private string? TypeSelectionMessage
     {
@@ -403,7 +404,8 @@
             _model = model;
             _areaPending = false;
             _linkSource?.Dispose();
-            _linkSource = new(Persons.CreateIndependent(), new()
+            var independent = Services.GetService<Func<DbManager, DbManager>>() ?? (db => db.CreateIndependent());
+            _linkSource = new(independent(Persons), new()
             {
                 ParentId = _model.OwnerPersonType == 1 ? _model.OwnerPersonId : null,
                 ChildId = _model.OwnerPersonType == 2 ? _model.OwnerPersonId : null,
@@ -560,13 +562,13 @@
     private async Task ChangeType(int value)
     {
         if (_model is null || _model.ContactTypeId == value || _busy || _savedValue is not null || _saveUncertain ||
-            value <= 0 || _types.All(item => item.Id != value)) return;
+            value is <= 0 or > 54 || _types.All(item => item.Id != value)) return;
         _areaVersion++;
         _previewDelay?.Cancel();
         _direction = "";
         var previousGroup = Group(_model.ContactTypeId);
         _model.ContactTypeId = value;
-        if (previousGroup != Group(value)) _model.ContactText = _model.OtherContact = "";
+        if (previousGroup != 0 && previousGroup != Group(value)) _model.ContactText = _model.OtherContact = "";
         _previewVersion++;
         if (_model.ContactTypeId is >= 20 and < 40)
             _phoneSession.Begin(new(_model.CountryPhoneCode, _model.CityPhoneCode, _model.PhoneNumber)
