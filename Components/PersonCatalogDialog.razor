@@ -1,6 +1,7 @@
 @using Clayzor.Lib.Entities.PersonTypes
 <MudDialog>
     <DialogContent>
+        <Clayzor.Lib.Web.Controls.Components.ClayErrorBar InDialog="true" />
         <div class="persons-dialog">
             @if (Options.Count == 0)
             {
@@ -22,8 +23,7 @@
         </div>
     </DialogContent>
     <DialogActions>
-        <ClayToolbarButton Options="_ok" Disabled="@(!Complete)" OnClick="Accept" />
-        <ClayToolbarButton Options="_cancel" OnClick="@(() => Dialog.Cancel())" />
+        <ClayDialogActions OnConfirm="Accept" ConfirmDisabled="@(!Complete)" OnCancel="@(() => Dialog.Cancel())" />
     </DialogActions>
 </MudDialog>
 
@@ -38,8 +38,6 @@
     /// <summary>Признак обязательного набора ЮЛ.</summary>
     [Parameter] public bool Required { get; set; }
     private readonly HashSet<int> _checked = [];
-    private readonly ClayToolbarButtonOptions _ok = new() { Text = "ОК", Icon = Icons.Material.Filled.Check };
-    private readonly ClayToolbarButtonOptions _cancel = new() { Text = "Отмена", Icon = Icons.Material.Filled.Close };
     private bool Complete => Options.Count > 0 && (!Required || _checked.Count != 0) &&
         RequiredThemes.All(theme => Options.Any(x => x.ThemeId == theme && _checked.Contains(x.Id)));
 

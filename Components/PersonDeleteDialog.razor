@@ -9,8 +9,9 @@
 @inject IDialogService Dialogs
 @inject Microsoft.AspNetCore.Components.Authorization.AuthenticationStateProvider Auth
 
-<MudDialog>
+<MudDialog DefaultFocus="DefaultFocus.LastChild">
     <DialogContent>
+        <Clayzor.Lib.Web.Controls.Components.ClayErrorBar InDialog="true" />
         <div class="persons-dialog">
             @if (_session is not null)
             {
@@ -73,8 +74,11 @@
         </div>
     </DialogContent>
     <DialogActions>
-        <ClayToolbarButton Options="_delete" Disabled="@(!CanExecute)" OnClick="RequestDeleteAsync" />
-        <ClayToolbarButton Options="_cancel" OnClick="Cancel" />
+        <ClayDialogActions OnCancel="Cancel">
+            <Leading>
+                <ClayToolbarButton Options="_delete" Disabled="@(!CanExecute)" OnClick="RequestDeleteAsync" />
+            </Leading>
+        </ClayDialogActions>
     </DialogActions>
 </MudDialog>
 
@@ -93,7 +97,6 @@
     private readonly ClaySelectOptions _sourceOptions = new() { LabelPlacement = ClayLabelPlacement.Left, Label = "Удаляемое лицо", Required = true };
     private readonly ClaySelectOptions _replacementOptions = new() { LabelPlacement = ClayLabelPlacement.Left, Label = "Замещающее лицо", Required = true };
     private readonly ClayToolbarButtonOptions _delete = new() { Text = "Удалить", Color = Color.Error, Icon = Icons.Material.Filled.Delete };
-    private readonly ClayToolbarButtonOptions _cancel = new() { Text = "Отмена", Icon = Icons.Material.Filled.Close };
 
     /// <summary>Лицо, из досье которого открыто удаление.</summary>
     [Parameter] public int? PersonId { get; set; }

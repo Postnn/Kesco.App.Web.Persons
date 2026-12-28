@@ -1,9 +1,10 @@
 @using Clayzor.Lib.Entities.Inventory
 @using Clayzor.Lib.Entities.Persons
 
-<MudDialog>
+<MudDialog DefaultFocus="DefaultFocus.LastChild">
     <TitleContent><MudText Typo="Typo.h6">Найдены совпадения лиц</MudText></TitleContent>
     <DialogContent>
+        <Clayzor.Lib.Web.Controls.Components.ClayErrorBar InDialog="true" />
         <div class="persons-dialog">
             <MudText Class="persons-note">Вернитесь к правке, выберите существующее лицо или подтвердите текущий набор. Выбор существующего лица не сохраняет редактор.</MudText>
             <ClayGrid TEntity="PersonDuplicateGroup" Items="_groups" Options="_grid">
@@ -27,16 +28,14 @@
         </div>
     </DialogContent>
     <DialogActions>
-        <ClayToolbarButton Options="_edit" Disabled="_finished" OnClick="Cancel" />
-        <ClayToolbarButton Options="_confirm" Disabled="@(!CanConfirm || _finished)" OnClick="Confirm" />
+        <ClayDialogActions OnConfirm="Confirm" ConfirmText="Подтвердить текущий набор" ConfirmDisabled="@(!CanConfirm || _finished)"
+                           OnCancel="Cancel" CancelText="Вернуться к правке" CancelDisabled="_finished" />
     </DialogActions>
 </MudDialog>
 
 @code {
     private readonly ClayGridOptions _grid = new() { Id = "person-duplicates", ShowToolbar = false, ShowAddButton = false, ShowPagination = false, AutoHeight = true };
-    private readonly ClayToolbarButtonOptions _choose = new() { Text = "Это существующее лицо" };
-    private readonly ClayToolbarButtonOptions _edit = new() { Text = "Вернуться к правке" };
-    private readonly ClayToolbarButtonOptions _confirm = new() { Text = "Подтвердить текущий набор", Icon = Icons.Material.Filled.Check };
+    private readonly ClayToolbarButtonOptions _choose = new() { Text = "Это существующее лицо", Icon = Icons.Material.Filled.ArrowBack };
     private PersonDuplicateGroup[] _groups = [];
     private bool _finished;
 
