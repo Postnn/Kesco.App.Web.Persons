@@ -11,7 +11,7 @@ public sealed record PersonSearchRequest(PersonSearchQuery Query, bool Execute)
     [
         "Search", "PersonWhereSearch", "PersonHowSearch", "PersonType", "PersonCheck", "PersonBProject",
         "PersonSubBProject", "PersonAllBProject", "PersonOPForma", "PersonArea", "PersonTUnion", "PersonLink",
-        "PersonLinkType", "PersonValidAt", "PersonValidAtTicks", "PersonForSend", "PersonAdvSearch",
+        "PersonLinkType", "PersonLinkValidAt", "PersonSignType", "PersonValidAt", "PersonValidAtTicks", "PersonForSend", "PersonAdvSearch",
         "PersonEmployee", "PersonThemes", "PersonUsers", "PersonSubThemes"
     ];
 
@@ -111,6 +111,8 @@ public sealed record PersonSearchRequest(PersonSearchQuery Query, bool Execute)
             CustomsUnion = Int("PersonTUnion"),
             Link = Int("PersonLink"),
             LinkType = Int("PersonLinkType"),
+            LinkValidAt = PersonSearchQuery.ParseDate(Text("PersonLinkValidAt")),
+            SignType = Int("PersonSignType"),
             ValidAt = validAt,
             ForSend = Int("PersonForSend"),
             AdvancedSearch = Int("PersonAdvSearch"),
