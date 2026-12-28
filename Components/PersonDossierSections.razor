@@ -1522,7 +1522,8 @@ else
                         string.IsNullOrWhiteSpace(contact.Phone) ? null : $"Телефон: {contact.Phone}", value }
                         .Where(item => !string.IsNullOrWhiteSpace(item)));
                 }
-                else if (row.Link > 0 && !string.IsNullOrWhiteSpace(row.LinkText))
+                else if (definition.ViewName is "Links" or "LinksEmpls" or "Stores" &&
+                    row.Link > 0 && !string.IsNullOrWhiteSpace(row.LinkText))
                     value = string.Join(" ", new[] { value, DisplayText(row.LinkText) }.Where(item => !string.IsNullOrWhiteSpace(item)));
                 html.Append("<div class=\"persons-row\"><dt>").Append(System.Net.WebUtility.HtmlEncode(caption)).Append("</dt><dd>")
                     .Append(System.Net.WebUtility.HtmlEncode(value));
