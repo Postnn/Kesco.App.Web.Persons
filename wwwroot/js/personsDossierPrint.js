@@ -8,6 +8,11 @@
         active = null;
         document.body.classList.remove('persons-printing');
     };
+    window.personsDossierPrint = {
+        cancel() {
+            if (active) cleanup(active);
+        }
+    };
     window.print = html => {
         if (active) cleanup(active);
         if (typeof html !== 'string') return nativePrint();

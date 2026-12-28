@@ -405,6 +405,7 @@
             CurrentUser = currentUser;
             _types = types;
             _typeOptions.Disabled = types.Count == 0;
+            _typeDrafts.Clear();
             _model = model;
             _areaPending = false;
             _linkSource?.Dispose();
@@ -584,7 +585,7 @@
             if (targetGroup != 3) _model.OtherContact = "";
             if (targetGroup != 2) _model.ContactText = "";
         }
-        else if (Group(previousType) != targetGroup)
+        else
         {
             if (_typeDrafts.TryGetValue(value, out var draft))
             {

@@ -11,7 +11,7 @@
 @using Kesco.App.Web.Persons.Services
 @using Microsoft.AspNetCore.WebUtilities
 @using Microsoft.Data.SqlClient
-@implements IDisposable
+@implements IAsyncDisposable
 @inject IServiceProvider Services
 
 @if (ShowMainMenu && _readSucceeded)
@@ -1510,6 +1510,7 @@ else
             {
                 var caption = DisplayText(row.Caption);
                 if (definition.ViewName == "Info") caption = LocalizedInfoCaption(row);
+                else if (definition.ViewName is "Links" or "LinksEmpls") caption = string.Empty;
                 else if (definition.ViewName == "Props" && row.Caption == "Дата@") caption = string.Empty;
                 else if (definition.ViewName == "Props" && caption.Trim().Equals("Short Name", StringComparison.OrdinalIgnoreCase))
                     caption = "Краткое международное название";
@@ -1785,10 +1786,12 @@ else
     }
 
     /// <inheritdoc />
-    public void Dispose()
+    public async ValueTask DisposeAsync()
     {
         if (_disposed) return;
         _disposed = true;
+        try { await JS.InvokeVoidAsync("personsDossierPrint.cancel"); }
+        catch (Exception error) when (error is JSException or JSDisconnectedException or InvalidOperationException) { }
         _pending?.Cancel();
         CancelRefreshes();
         _deleteOwner?.Cancel();
