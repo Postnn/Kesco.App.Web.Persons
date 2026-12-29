@@ -5,8 +5,8 @@
     const cleanupSession = session => {
         if (session.done) return;
         session.done = true;
-        window.removeEventListener('afterprint', session.listener);
-        session.root.remove();
+        if (session.win) session.win.removeEventListener('afterprint', session.listener);
+        session.frame.remove();
         if (active === session) active = null;
         if (!active) document.body.classList.remove('persons-printing');
     };
@@ -24,17 +24,32 @@
         start(next);
     };
     function start(html) {
-        const root = document.createElement('div');
-        root.className = 'persons-print-root';
-        root.innerHTML = html;
-        const session = { root, listener: null, done: false };
-        session.listener = () => finish(session);
-        active = session;
-        document.body.appendChild(root);
-        document.body.classList.add('persons-printing');
-        window.addEventListener('afterprint', session.listener);
+        const frame = document.createElement('iframe');
+        frame.className = 'persons-print-frame';
+        frame.style.cssText = 'position:absolute;left:-9999px;top:0;width:800px;height:600px;border:0;';
+        frame.setAttribute('aria-hidden', 'true');
+        const session = { frame, win: null, listener: () => finish(session), done: false };
         try {
-            nativePrint();
+            document.body.appendChild(frame);
+            const win = frame.contentWindow;
+            if (!win || typeof win.print !== 'function' || !win.document) throw new Error('Печать недоступна.');
+            session.win = win;
+            const doc = win.document;
+            doc.open();
+            doc.write('<!DOCTYPE html><html><head><meta charset="utf-8"><base href="' +
+                document.baseURI.replace(/"/g, '&quot;') + '"></head><body></body></html>');
+            doc.close();
+            doc.documentElement.className = document.documentElement.className;
+            for (const node of document.head.querySelectorAll('style, link[rel="stylesheet"]'))
+                doc.head.appendChild(node.cloneNode(true));
+            const root = doc.createElement('div');
+            root.className = 'persons-print-root';
+            root.innerHTML = html;
+            doc.body.appendChild(root);
+            active = session;
+            document.body.classList.add('persons-printing');
+            win.addEventListener('afterprint', session.listener);
+            win.print();
         } catch {
             cancelAll();
             return false;
