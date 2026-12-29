@@ -22,10 +22,13 @@
         root.innerHTML = html;
         document.body.appendChild(root);
         document.body.classList.add('persons-printing');
-        const session = { root, listener: null };
-        session.listener = () => cleanup(session);
+        const session = { root, listener: null, startedAt: window.performance.now() };
+        session.listener = event => {
+            if (event.timeStamp < session.startedAt) return;
+            cleanup(session);
+        };
         active = session;
-        window.addEventListener('afterprint', session.listener, { once: true });
+        window.addEventListener('afterprint', session.listener);
         try {
             nativePrint();
         } catch {
