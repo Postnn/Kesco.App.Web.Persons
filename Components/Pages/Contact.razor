@@ -261,8 +261,7 @@
     private bool _deliveryPending;
     private readonly PersonPhoneNormalizationSession _phoneSession = new();
     private readonly Dictionary<int, (string ContactText, string OtherContact, string CountryPhoneCode,
-        string CityPhoneCode, string PhoneNumber, string PhoneNumberAdd, string PhoneNumberCorporative,
-        int? CountryId, string Zip, string Region, string CityName, string CityNameRus, string Address)> _typeDrafts = new();
+        string CityPhoneCode, string PhoneNumber, string PhoneNumberAdd, string PhoneNumberCorporative)> _typeDrafts = new();
     private Employee? CurrentUser { get; set; }
 
     [Inject(Key = "DS_person")] private DbManager Persons { get; set; } = null!;
@@ -576,8 +575,7 @@
         var targetGroup = Group(value);
         if (previousType > 0)
             _typeDrafts[previousType] = (_model.ContactText, _model.OtherContact, _model.CountryPhoneCode,
-                _model.CityPhoneCode, _model.PhoneNumber, _model.PhoneNumberAdd, _model.PhoneNumberCorporative,
-                _model.CountryId, _model.Zip, _model.Region, _model.CityName, _model.CityNameRus, _model.Address);
+                _model.CityPhoneCode, _model.PhoneNumber, _model.PhoneNumberAdd, _model.PhoneNumberCorporative);
         _model.ContactTypeId = value;
         if (previousType == 0)
         {
@@ -598,20 +596,12 @@
                 _model.PhoneNumber = draft.PhoneNumber;
                 _model.PhoneNumberAdd = draft.PhoneNumberAdd;
                 _model.PhoneNumberCorporative = draft.PhoneNumberCorporative;
-                _model.CountryId = draft.CountryId;
-                _model.Zip = draft.Zip;
-                _model.Region = draft.Region;
-                _model.CityName = draft.CityName;
-                _model.CityNameRus = draft.CityNameRus;
-                _model.Address = draft.Address;
             }
             else
             {
                 _model.ContactText = _model.OtherContact = "";
                 _model.CountryPhoneCode = _model.CityPhoneCode = _model.PhoneNumber = _model.PhoneNumberAdd =
                     _model.PhoneNumberCorporative = "";
-                _model.CountryId = null;
-                _model.Zip = _model.Region = _model.CityName = _model.CityNameRus = _model.Address = "";
             }
         }
         _previewVersion++;
