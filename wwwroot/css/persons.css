@@ -1,4 +1,16 @@
 /* Разметка карточек Persons. Размеры контролов и плотность задаёт Clayzor. */
+.clay-search-page .clay-page-bar__commands
+    :is(button, a[href], [role="button"], input[type="checkbox"], input[type="radio"]):focus-visible {
+    outline: var(--clay-focus-width, 2px) solid var(--clay-field-focus, var(--clay-focus, var(--mud-palette-primary)));
+    outline-offset: -2px;
+}
+@media (forced-colors: active) {
+    .clay-search-page .clay-page-bar__commands
+        :is(button, a[href], [role="button"], input[type="checkbox"], input[type="radio"]):focus-visible {
+        outline-color: Highlight;
+    }
+}
+
 .clay-tree-panel-pane.territorial-search-tree-panel > .persons-search-filters-scroll {
     flex: 1 1 0;
     min-width: 0;

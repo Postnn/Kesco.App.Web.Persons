@@ -166,9 +166,8 @@
     {
         if (_busy || _deliveryPending || _disposed || _saveUncertain) return;
         if (_model is null) return;
-        var errors = PersonContactRules.Validate(_model);
-        if (_model.ContactTypeId <= 0)
-            errors = errors.Where(error => error != "Укажите страну адреса.").ToList();
+        var validation = _model.ContactTypeId <= 0 ? _model with { CountryId = 1 } : _model;
+        var errors = PersonContactRules.Validate(validation);
         _error = errors.Count == 0 ? null : string.Join(" ", errors);
     }
 
@@ -261,6 +260,8 @@
     private long _operationVersion;
     private bool _deliveryPending;
     private readonly PersonPhoneNormalizationSession _phoneSession = new();
+    private readonly Dictionary<int, (string ContactText, string OtherContact, string CountryPhoneCode,
+        string CityPhoneCode, string PhoneNumber, string PhoneNumberAdd, string PhoneNumberCorporative)> _typeDrafts = new();
     private Employee? CurrentUser { get; set; }
 
     [Inject(Key = "DS_person")] private DbManager Persons { get; set; } = null!;
@@ -306,6 +307,7 @@
         _ready = false;
         _busy = true;
         _model = null;
+        _typeDrafts.Clear();
         _types = [];
         _typeOptions.Disabled = false;
         _dialog = null;
@@ -403,6 +405,7 @@
             CurrentUser = currentUser;
             _types = types;
             _typeOptions.Disabled = types.Count == 0;
+            _typeDrafts.Clear();
             _model = model;
             _areaPending = false;
             _linkSource?.Dispose();
@@ -570,6 +573,9 @@
         _direction = "";
         var previousType = _model.ContactTypeId;
         var targetGroup = Group(value);
+        if (previousType > 0)
+            _typeDrafts[previousType] = (_model.ContactText, _model.OtherContact, _model.CountryPhoneCode,
+                _model.CityPhoneCode, _model.PhoneNumber, _model.PhoneNumberAdd, _model.PhoneNumberCorporative);
         _model.ContactTypeId = value;
         if (previousType == 0)
         {
@@ -579,11 +585,24 @@
             if (targetGroup != 3) _model.OtherContact = "";
             if (targetGroup != 2) _model.ContactText = "";
         }
-        else if (Group(previousType) != targetGroup)
+        else
         {
-            _model.ContactText = _model.OtherContact = "";
-            _model.CountryPhoneCode = _model.CityPhoneCode = _model.PhoneNumber = _model.PhoneNumberAdd =
-                _model.PhoneNumberCorporative = "";
+            if (_typeDrafts.TryGetValue(value, out var draft))
+            {
+                _model.ContactText = draft.ContactText;
+                _model.OtherContact = draft.OtherContact;
+                _model.CountryPhoneCode = draft.CountryPhoneCode;
+                _model.CityPhoneCode = draft.CityPhoneCode;
+                _model.PhoneNumber = draft.PhoneNumber;
+                _model.PhoneNumberAdd = draft.PhoneNumberAdd;
+                _model.PhoneNumberCorporative = draft.PhoneNumberCorporative;
+            }
+            else
+            {
+                _model.ContactText = _model.OtherContact = "";
+                _model.CountryPhoneCode = _model.CityPhoneCode = _model.PhoneNumber = _model.PhoneNumberAdd =
+                    _model.PhoneNumberCorporative = "";
+            }
         }
         _previewVersion++;
         if (_model.ContactTypeId is >= 20 and < 40)
